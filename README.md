@@ -5,6 +5,7 @@ Web app personale (PWA) per tenere il database dei libri da leggere, da installa
 ## Cosa fa
 
 - **Libri** con titolo, autore, paese, anno, temi e note.
+- **Scansione ISBN** con la fotocamera (o scrivendo il codice): titolo, autore, anno, editore e copertina si compilano da soli, con temi suggeriti. Dati da Google Books e Open Library.
 - **Liste**: Da leggere, Da valutare, In lettura, Già letti, più quelle che crei tu.
 - **Filtri e raggruppamenti** per autore, paese, tema e lista, con ricerca libera.
 - **Esplora** gli autori, i paesi e i temi con il numero di libri per ciascuno.
@@ -30,7 +31,10 @@ Front end e back end sono separati, così si può cambiare una parte senza tocca
 index.html              pagina che carica tutto
 backend/storage.js      persistenza: oggi IndexedDB sul telefono (load / save)
 backend/library.js      logica dei dati: libri, liste, regole, ricerca, filtri, recensioni, backup
+backend/isbn.js         ricerca dei dati di un libro dall'ISBN (Google Books, Open Library)
 frontend/app.js         schermate e interazioni (usa solo le funzioni di Library)
+frontend/scanner.js     lettore di codici a barre con la fotocamera
+frontend/vendor/        libreria ZXing (Apache 2.0) per leggere i codici su iPhone
 frontend/styles.css     aspetto grafico (chiaro/scuro automatico)
 sw.js                   funzionamento offline
 manifest.webmanifest    nome e icona per la schermata Home

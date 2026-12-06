@@ -53,6 +53,7 @@ function bookCard(b) {
   const lists = b.lists.map(L.getList).filter(Boolean);
   return `
     <a class="card" href="#/libro/${b.id}">
+      ${b.cover ? `<img class="cover-thumb" src="${esc(b.cover)}" alt="" loading="lazy" onerror="this.remove()">` : ''}
       <div class="card-main">
         <div class="card-title">${esc(b.title)}</div>
         ${meta ? `<div class="card-meta">${meta}</div>` : ''}
@@ -154,11 +155,14 @@ function renderDetail(view, id) {
 
   view.innerHTML = `
     <article class="detail">
+      ${b.cover ? `<img class="cover" src="${esc(b.cover)}" alt="Copertina" onerror="this.remove()">` : ''}
       <h2 class="detail-title">${esc(b.title)}</h2>
       <dl class="facts">
         ${b.author ? `<dt>Autore</dt><dd>${link('autore', b.author)}</dd>` : ''}
         ${b.country ? `<dt>Paese</dt><dd>${link('paese', b.country)}</dd>` : ''}
         ${b.year ? `<dt>Anno</dt><dd>${esc(b.year)}</dd>` : ''}
+        ${b.publisher ? `<dt>Editore</dt><dd>${esc(b.publisher)}</dd>` : ''}
+        ${b.isbn ? `<dt>ISBN</dt><dd>${esc(b.isbn)}</dd>` : ''}
         ${b.themes.length ? `<dt>Temi</dt><dd class="card-tags">${b.themes.map(t => `<a class="tag" href="${buildHash('/', { tema: t })}">${esc(t)}</a>`).join('')}</dd>` : ''}
       </dl>
       ${b.notes ? `<section><h3>Note</h3><p class="prewrap">${esc(b.notes)}</p></section>` : ''}
@@ -234,6 +238,16 @@ function renderForm(view, id, query) {
 
   view.innerHTML = `
     <form id="bookForm" class="form" autocomplete="off">
+      <section class="isbn-box">
+        ${Scanner.supported() ? '<button type="button" class="btn" id="scanBtn">📷 Scansiona il codice ISBN</button>' : ''}
+        <div class="isbn-row">
+          <input name="isbn" id="isbnInput" inputmode="numeric" placeholder="${Scanner.supported() ? 'oppure scrivi l’ISBN' : 'Scrivi l’ISBN'}" value="${esc(b?.isbn)}" aria-label="ISBN">
+          <button type="button" class="btn secondary" id="isbnSearch">Cerca</button>
+        </div>
+        <div class="isbn-result" id="isbnResult" hidden></div>
+        <input type="hidden" name="cover" value="${esc(b?.cover)}">
+        <input type="hidden" name="publisher" value="${esc(b?.publisher)}">
+      </section>
       <label>Titolo *<input name="title" required value="${esc(b?.title)}" placeholder="Es. Il barone rampante"></label>
       <label>Autore<input name="author" list="dl-author" value="${esc(b?.author)}" placeholder="Es. Italo Calvino"></label>
       ${datalist('dl-author', 'author')}
@@ -257,14 +271,9 @@ function renderForm(view, id, query) {
     </form>`;
 
   const sugg = $('#themeSuggest');
-  if (sugg) sugg.addEventListener('click', e => {
-    const btn = e.target.closest('[data-theme]');
-    if (!btn) return;
-    const input = $('#themesInput');
-    const cur = input.value.split(',').map(t => t.trim()).filter(Boolean);
-    if (!cur.some(t => same(t, btn.dataset.theme))) cur.push(btn.dataset.theme);
-    input.value = cur.join(', ');
-  });
+  if (sugg) sugg.addEventListener('click', addThemeFromChip);
+
+  setupIsbnLookup(id);
 
   $('#bookForm').addEventListener('submit', e => {
     e.preventDefault();
@@ -272,6 +281,7 @@ function renderForm(view, id, query) {
     const data = {
       title: fd.get('title'), author: fd.get('author'), country: fd.get('country'), year: fd.get('year'),
       themes: fd.get('themes'), notes: fd.get('notes'), lists: fd.getAll('lists'),
+      isbn: fd.get('isbn'), cover: fd.get('cover'), publisher: fd.get('publisher'),
     };
     try {
       if (b) {
@@ -287,6 +297,77 @@ function renderForm(view, id, query) {
       toast(err.message);
     }
   });
+}
+
+// Scansione / ricerca ISBN dentro il modulo: compila i campi vuoti (o quelli già compilati da una ricerca precedente)
+function setupIsbnLookup(currentId) {
+  const form = $('#bookForm');
+  const box = $('#isbnResult');
+  const autoFilled = new Set();
+
+  const show = html => { box.hidden = false; box.innerHTML = html; };
+  const fill = (name, value) => {
+    const input = form.elements[name];
+    if (!value || !input) return;
+    if (!input.value.trim() || autoFilled.has(name)) {
+      input.value = value;
+      autoFilled.add(name);
+    }
+  };
+
+  async function lookup(raw) {
+    const isbn = BookLookup.normalizeIsbn(raw);
+    if (!isbn) { show('<p class="hint">ISBN non valido: controlla le cifre (10 o 13).</p>'); return; }
+    form.elements.isbn.value = isbn;
+    const existing = L.findByIsbn(isbn);
+    if (existing && existing.id !== currentId) {
+      show(`<p>Hai già questo libro: <a href="#/libro/${existing.id}">${esc(existing.title)}</a></p>`);
+      return;
+    }
+    show('<p class="hint">Cerco il libro…</p>');
+    try {
+      const info = await BookLookup.byIsbn(isbn);
+      fill('title', info.title);
+      fill('author', info.author);
+      fill('year', info.year);
+      form.elements.publisher.value = info.publisher || form.elements.publisher.value;
+      if (info.cover) form.elements.cover.value = info.cover;
+      show(`
+        <div class="found">
+          ${info.cover ? `<img src="${esc(info.cover)}" alt="" onerror="this.remove()">` : ''}
+          <div>
+            <b>${esc(info.title)}</b>
+            <div class="hint">${esc([info.author, info.publisher, info.year].filter(Boolean).join(' · '))}</div>
+            <div class="hint small-left">Dati da ${esc(info.source)}. L’anno è quello di questa edizione: controlla e completa paese e temi.</div>
+          </div>
+        </div>
+        ${info.subjects.length ? `<div class="chips small" id="subjectSuggest">${info.subjects.slice(0, 6).map(t => `<button type="button" class="chip" data-theme="${esc(t)}">＋ ${esc(t)}</button>`).join('')}</div>` : ''}`);
+      const subj = $('#subjectSuggest');
+      if (subj) subj.addEventListener('click', addThemeFromChip);
+    } catch (err) {
+      show(`<p class="hint">${esc(err.message)}. Puoi compilare i campi a mano.</p>`);
+    }
+  }
+
+  $('#isbnSearch').addEventListener('click', () => lookup(form.elements.isbn.value));
+  form.elements.isbn.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); lookup(form.elements.isbn.value); }
+  });
+  const scanBtn = $('#scanBtn');
+  if (scanBtn) scanBtn.addEventListener('click', async () => {
+    const isbn = await Scanner.scan();
+    if (isbn) lookup(isbn);
+  });
+}
+
+function addThemeFromChip(e) {
+  const btn = e.target.closest('[data-theme]');
+  if (!btn) return;
+  const input = $('#themesInput');
+  const cur = input.value.split(',').map(t => t.trim()).filter(Boolean);
+  if (!cur.some(t => same(t, btn.dataset.theme))) cur.push(btn.dataset.theme);
+  input.value = cur.join(', ');
+  btn.classList.add('on');
 }
 
 // ---------- Vista: liste ----------
