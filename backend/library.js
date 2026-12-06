@@ -17,7 +17,7 @@ const Library = (() => {
   let onError = () => {};
 
   function freshState() {
-    return { version: 1, books: [], lists: DEFAULT_LISTS.map(l => ({ ...l })), backup: defaultBackup() };
+    return { version: 1, books: [], lists: DEFAULT_LISTS.map(l => ({ ...l })), backup: defaultBackup(), settings: { googleKey: '' } };
   }
 
   // Impostazioni del backup: frequenza, data dell'ultimo backup, "ricordamelo più tardi"
@@ -236,7 +236,8 @@ const Library = (() => {
   }
 
   function exportJSON() {
-    return JSON.stringify({ ...state, exportedAt: now() }, null, 2);
+    const { settings, ...data } = state; // le impostazioni (es. la chiave Google) restano sul telefono
+    return JSON.stringify({ ...data, exportedAt: now() }, null, 2);
   }
 
   function exportCSV() {
@@ -255,10 +256,19 @@ const Library = (() => {
   }
 
   async function replaceAll(data) {
-    const backup = state.backup; // il ripristino non cambia le impostazioni del backup di questo telefono
+    const { backup, settings } = state; // il ripristino non cambia le impostazioni di questo telefono
     state = normalize(data);
     state.backup = backup;
+    state.settings = settings;
     await BookStorage.save(state);
+  }
+
+  // ---- impostazioni ----
+  function getSetting(name) { return state.settings[name]; }
+  function setSetting(name, value) {
+    state.settings[name] = value;
+    clearTimeout(saveTimer);
+    return BookStorage.save(state).catch(err => onError(err)); // subito, senza attesa
   }
 
   // ---- backup programmato ----
@@ -303,7 +313,7 @@ const Library = (() => {
   // Completa campi mancanti (dati vecchi o importati)
   function normalize(data) {
     const s = { version: 1, books: data.books || [], lists: data.lists && data.lists.length ? data.lists : freshState().lists,
-      backup: { ...defaultBackup(), ...(data.backup || {}) } };
+      backup: { ...defaultBackup(), ...(data.backup || {}) }, settings: { googleKey: '', ...(data.settings || {}) } };
     s.books = s.books.map(b => ({ author: '', country: '', year: '', notes: '', rating: 0, review: '', readDate: '',
       createdAt: now(), ...b, themes: b.themes || [], lists: b.lists || [], id: b.id || uid() }));
     return s;
@@ -321,7 +331,7 @@ const Library = (() => {
     getBook, findByIsbn, addBook, updateBook, deleteBook, toggleBookList, saveReview,
     query, group, distinct,
     getList, allLists, countInList, addList, renameList, deleteList,
-    stats, exportJSON, exportCSV, parseBackup, replaceAll,
+    stats, exportJSON, exportCSV, parseBackup, replaceAll, getSetting, setSetting,
     backupStatus, setBackupFrequency, markBackupDone, snoozeBackup, backupFileName,
   };
 })();

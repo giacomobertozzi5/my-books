@@ -1,6 +1,6 @@
 // Funziona offline. Con la rete prende sempre la versione più recente dei file (così gli aggiornamenti
 // arrivano subito); senza rete usa la copia salvata.
-const CACHE = 'libri-v6';
+const CACHE = 'libri-v8';
 const FILES = ['./', 'index.html', 'manifest.webmanifest',
   'backend/storage.js', 'backend/isbn.js', 'backend/library.js',
   'frontend/app.js', 'frontend/scanner.js', 'frontend/styles.css', 'frontend/vendor/zxing.min.js',

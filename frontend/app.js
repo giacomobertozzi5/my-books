@@ -2,7 +2,7 @@
 // FRONT END · schermate e interazioni.
 // Qui c'è solo l'interfaccia: tutti i dati passano dalle funzioni di Library (backend/library.js).
 
-const APP_VERSION = '6';
+const APP_VERSION = '8';
 const L = Library;
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -522,7 +522,11 @@ function renderSettings(view) {
 
     <section class="panel">
       <h3>Ricerca online dei libri</h3>
-      <p class="hint">Controlla che le banche dati dei libri rispondano da questo telefono.</p>
+      <p class="hint">I dati dei libri arrivano da Open Library e Google Books. Google ha molti più libri italiani, ma senza una chiave personale rifiuta quasi tutte le richieste. La chiave è gratuita: <a href="https://developers.google.com/books/docs/v1/using#APIKey" target="_blank" rel="noopener">come ottenerla</a>.</p>
+      <label>Chiave Google Books (facoltativa)
+        <input id="googleKey" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="AIza…" value="${esc(L.getSetting('googleKey'))}">
+      </label>
+      <button class="btn secondary" id="saveKey">Salva chiave</button>
       <button class="btn secondary" id="diagBtn">Verifica ricerca online</button>
       <div id="diagOut"></div>
     </section>
@@ -536,6 +540,13 @@ function renderSettings(view) {
       </ol>
       <p class="hint">Usa sempre l'icona sulla Home: i dati dell'app installata sono separati da quelli di Safari.</p>
     </section>`}`;
+
+  $('#saveKey').addEventListener('click', async () => {
+    const key = $('#googleKey').value.trim();
+    await L.setSetting('googleKey', key);
+    BookLookup.configure({ googleKey: key });
+    toast(key ? 'Chiave salvata: tocca Verifica ricerca online' : 'Chiave rimossa');
+  });
 
   $('#diagBtn').addEventListener('click', async () => {
     const out = $('#diagOut');
@@ -657,6 +668,7 @@ window.addEventListener('hashchange', route);
 (async function start() {
   try {
     await L.init({ onSaveError: err => toast('Errore nel salvataggio: ' + err) });
+    BookLookup.configure({ googleKey: L.getSetting('googleKey') });
   } catch (err) {
     toast('Errore nel caricamento dati: ' + err);
   }
