@@ -34,9 +34,10 @@ const BookLookup = (() => {
   const https = url => (url || '').replace(/^http:/, 'https:');
   const yearOf = s => ((s || '').match(/\d{4}/) || [''])[0];
 
-  async function fetchJson(url, timeoutMs = 8000) {
+  async function fetchJson(url, timeoutMs = 8000, signal) {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), timeoutMs);
+    if (signal) signal.addEventListener('abort', () => ctrl.abort(), { once: true });
     try {
       const res = await fetch(url, { signal: ctrl.signal });
       if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -104,5 +105,76 @@ const BookLookup = (() => {
     return { isbn, ...result };
   }
 
-  return { normalizeIsbn, isBookBarcode, byIsbn };
+  // ---- ricerca per titolo (per i suggerimenti mentre si scrive) ----
+  const key = r => (r.title + '|' + r.author).toLocaleLowerCase('it').replace(/[^\p{L}\p{N}|]+/gu, '');
+
+  async function titleFromGoogle(q, signal) {
+    const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent('intitle:' + q)}&maxResults=8&printType=books`;
+    const data = await fetchJson(url, 6000, signal);
+    return (data.items || []).map(it => it.volumeInfo || {}).filter(v => v.title).map(v => {
+      const ids = v.industryIdentifiers || [];
+      const isbn = normalizeIsbn((ids.find(i => i.type === 'ISBN_13') || ids.find(i => i.type === 'ISBN_10') || {}).identifier);
+      return {
+        isbn: isbn || '',
+        title: [v.title, v.subtitle].filter(Boolean).join(': '),
+        author: (v.authors || []).join(', '),
+        year: yearOf(v.publishedDate),
+        publisher: v.publisher || '',
+        language: v.language || '',
+        subjects: v.categories || [],
+        cover: https(v.imageLinks && (v.imageLinks.thumbnail || v.imageLinks.smallThumbnail)),
+        source: 'Google Books',
+      };
+    });
+  }
+
+  async function titleFromOpenLibrary(q, signal) {
+    const fields = 'title,subtitle,author_name,first_publish_year,isbn,cover_i,subject,publisher';
+    const data = await fetchJson(`https://openlibrary.org/search.json?title=${encodeURIComponent(q)}&limit=8&fields=${fields}`, 6000, signal);
+    return (data.docs || []).filter(d => d.title).map(d => ({
+      isbn: normalizeIsbn((d.isbn || []).find(i => String(i).length === 13) || (d.isbn || [])[0]) || '',
+      title: [d.title, d.subtitle].filter(Boolean).join(': '),
+      author: (d.author_name || []).join(', '),
+      year: d.first_publish_year ? String(d.first_publish_year) : '', // anno della prima pubblicazione
+      publisher: (d.publisher || [])[0] || '',
+      language: '',
+      subjects: (d.subject || []).slice(0, 8),
+      cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg` : '',
+      source: 'Open Library',
+    }));
+  }
+
+  // Interroga entrambe le fonti in parallelo, unisce i doppioni (stesso titolo e autore) e completa i campi mancanti
+  async function searchByTitle(query, { signal, limit = 6 } = {}) {
+    const q = String(query || '').trim();
+    if (q.length < 3) return [];
+    const settled = await Promise.allSettled([titleFromGoogle(q, signal), titleFromOpenLibrary(q, signal)]);
+    if (signal && signal.aborted) return [];
+    if (settled.every(r => r.status === 'rejected')) throw new Error('Nessuna connessione o servizi non raggiungibili');
+    const [google, openlib] = settled.map(r => (r.status === 'fulfilled' ? r.value : []));
+    const merged = new Map();
+    // alterna i risultati delle due fonti, così entrambe compaiono tra i primi
+    const order = [];
+    for (let i = 0; i < Math.max(google.length, openlib.length); i++) {
+      if (google[i]) order.push(google[i]);
+      if (openlib[i]) order.push(openlib[i]);
+    }
+    for (const r of order) {
+      const k = key(r);
+      if (!merged.has(k)) { merged.set(k, { ...r }); continue; }
+      const m = merged.get(k);
+      for (const f of Object.keys(r)) {
+        const empty = Array.isArray(m[f]) ? !m[f].length : !m[f];
+        if (empty && f !== 'source') m[f] = r[f];
+      }
+      // Open Library dà l'anno della prima edizione e temi più precisi: hanno la precedenza
+      if (r.source === 'Open Library') {
+        if (r.year) m.year = r.year;
+        m.subjects = [...new Set([...r.subjects, ...m.subjects])];
+      }
+    }
+    return [...merged.values()].slice(0, limit);
+  }
+
+  return { normalizeIsbn, isBookBarcode, byIsbn, searchByTitle };
 })();
