@@ -110,7 +110,7 @@ const BookLookup = (() => {
 
   async function titleFromGoogle(q, signal) {
     const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent('intitle:' + q)}&maxResults=8&printType=books`;
-    const data = await fetchJson(url, 6000, signal);
+    const data = await fetchJson(url, 5000, signal); // senza chiave Google risponde spesso 429: in quel caso conta Open Library
     return (data.items || []).map(it => it.volumeInfo || {}).filter(v => v.title).map(v => {
       const ids = v.industryIdentifiers || [];
       const isbn = normalizeIsbn((ids.find(i => i.type === 'ISBN_13') || ids.find(i => i.type === 'ISBN_10') || {}).identifier);
@@ -128,10 +128,27 @@ const BookLookup = (() => {
     });
   }
 
+  const OL_FIELDS = 'title,subtitle,author_name,first_publish_year,isbn,cover_i,subject,publisher';
+  const fold = t => String(t || '').toLocaleLowerCase('it').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+  async function olSearch(q, signal) {
+    // q= cerca in titolo e autore (anche "calvino barone"); lang=it privilegia le edizioni italiane senza escludere le altre
+    const url = `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&lang=it&limit=10&fields=${OL_FIELDS}`;
+    const data = await fetchJson(url, 10000, signal);
+    return data.docs || [];
+  }
+
   async function titleFromOpenLibrary(q, signal) {
-    const fields = 'title,subtitle,author_name,first_publish_year,isbn,cover_i,subject,publisher';
-    const data = await fetchJson(`https://openlibrary.org/search.json?title=${encodeURIComponent(q)}&limit=8&fields=${fields}`, 6000, signal);
-    return (data.docs || []).filter(d => d.title).map(d => ({
+    let docs = await olSearch(q, signal);
+    // Mentre scrivi l'ultima parola è spesso incompleta ("nome della ro"): Open Library cerca parole intere,
+    // quindi se non trova nulla riprova senza l'ultima parola e tiene i titoli che la contengono come inizio di parola
+    const words = q.trim().split(/\s+/);
+    if (!docs.length && words.length > 1) {
+      const partial = fold(words[words.length - 1]);
+      const rest = await olSearch(words.slice(0, -1).join(' '), signal);
+      docs = rest.filter(d => fold(d.title).split(/[^\p{L}\p{N}]+/u).some(w => w.startsWith(partial)));
+    }
+    return docs.filter(d => d.title).map(d => ({
       isbn: normalizeIsbn((d.isbn || []).find(i => String(i).length === 13) || (d.isbn || [])[0]) || '',
       title: [d.title, d.subtitle].filter(Boolean).join(': '),
       author: (d.author_name || []).join(', '),
@@ -156,8 +173,8 @@ const BookLookup = (() => {
     // alterna i risultati delle due fonti, così entrambe compaiono tra i primi
     const order = [];
     for (let i = 0; i < Math.max(google.length, openlib.length); i++) {
-      if (google[i]) order.push(google[i]);
       if (openlib[i]) order.push(openlib[i]);
+      if (google[i]) order.push(google[i]);
     }
     for (const r of order) {
       const k = key(r);
