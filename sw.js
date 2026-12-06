@@ -1,7 +1,8 @@
 // Funziona offline: serve i file dalla cache e li aggiorna in background.
-const CACHE = 'libri-v1';
+const CACHE = 'libri-v2';
 const FILES = ['./', 'index.html', 'manifest.webmanifest',
-  'backend/storage.js', 'backend/library.js', 'frontend/app.js', 'frontend/styles.css',
+  'backend/storage.js', 'backend/isbn.js', 'backend/library.js',
+  'frontend/app.js', 'frontend/scanner.js', 'frontend/styles.css', 'frontend/vendor/zxing.min.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {

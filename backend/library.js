@@ -10,7 +10,7 @@ const Library = (() => {
     { id: 'in-lettura', name: 'In lettura', emoji: '🔖' },
     { id: READ_LIST, name: 'Già letti', emoji: '✅' },
   ];
-  const BOOK_FIELDS = ['title', 'author', 'country', 'year', 'themes', 'notes', 'lists'];
+  const BOOK_FIELDS = ['title', 'author', 'country', 'year', 'themes', 'notes', 'lists', 'isbn', 'cover', 'publisher'];
 
   let state = freshState();
   let saveTimer = null;
@@ -75,6 +75,9 @@ const Library = (() => {
     if ('notes' in out) out.notes = (out.notes || '').trim();
     if ('themes' in out) out.themes = parseThemes(out.themes).map(t => canonical('theme', t));
     if ('lists' in out) out.lists = (out.lists || []).filter(id => getList(id));
+    if ('isbn' in out) out.isbn = BookLookup.normalizeIsbn(out.isbn) || String(out.isbn || '').trim();
+    if ('cover' in out) out.cover = /^https:\/\//.test(out.cover || '') ? out.cover : '';
+    if ('publisher' in out) out.publisher = (out.publisher || '').trim();
     return out;
   }
 
@@ -89,11 +92,16 @@ const Library = (() => {
   // ---- libri ----
   function getBook(id) { return state.books.find(b => b.id === id); }
 
+  function findByIsbn(isbn) {
+    const n = BookLookup.normalizeIsbn(isbn);
+    return n ? state.books.find(b => b.isbn === n) : undefined;
+  }
+
   function addBook(data) {
     const fields = cleanBook(data);
     if (!fields.title) throw new Error('Il titolo è obbligatorio');
     const b = { id: uid(), createdAt: now(), updatedAt: now(), author: '', country: '', year: '', themes: [], notes: '',
-      lists: [], rating: 0, review: '', readDate: '', ...fields };
+      lists: [], isbn: '', cover: '', publisher: '', rating: 0, review: '', readDate: '', ...fields };
     applyReadRule(b, false);
     state.books.push(b);
     persist();
@@ -149,7 +157,7 @@ const Library = (() => {
       if (criteria.paese && norm(b.country) !== norm(criteria.paese)) return false;
       if (criteria.tema && !b.themes.some(t => norm(t) === norm(criteria.tema))) return false;
       if (q) {
-        const hay = norm([b.title, b.author, b.country, b.themes.join(' '), b.notes, b.review].join(' '));
+        const hay = norm([b.title, b.author, b.country, b.themes.join(' '), b.notes, b.review, b.isbn, b.publisher].join(' '));
         if (!q.split(/\s+/).every(w => hay.includes(w))) return false;
       }
       return true;
@@ -226,10 +234,10 @@ const Library = (() => {
   }
 
   function exportCSV() {
-    const cols = ['Titolo', 'Autore', 'Paese', 'Anno', 'Temi', 'Liste', 'Voto', 'Letto il', 'Recensione', 'Note'];
+    const cols = ['Titolo', 'Autore', 'Paese', 'Anno', 'Temi', 'Liste', 'Voto', 'Letto il', 'Recensione', 'Note', 'ISBN', 'Editore'];
     const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const rows = state.books.map(b => [b.title, b.author, b.country, b.year, b.themes.join(', '),
-      b.lists.map(id => getList(id)?.name).filter(Boolean).join(', '), b.rating || '', b.readDate, b.review, b.notes]
+      b.lists.map(id => getList(id)?.name).filter(Boolean).join(', '), b.rating || '', b.readDate, b.review, b.notes, b.isbn, b.publisher]
       .map(q).join(';'));
     return '﻿' + [cols.map(q).join(';'), ...rows].join('\n');
   }
@@ -262,7 +270,7 @@ const Library = (() => {
 
   return {
     READ_LIST, init, today,
-    getBook, addBook, updateBook, deleteBook, toggleBookList, saveReview,
+    getBook, findByIsbn, addBook, updateBook, deleteBook, toggleBookList, saveReview,
     query, group, distinct,
     getList, allLists, countInList, addList, renameList, deleteList,
     stats, exportJSON, exportCSV, parseBackup, replaceAll,
