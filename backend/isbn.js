@@ -57,10 +57,23 @@ const BookLookup = (() => {
     return names.map((n, i) => `${n}: ${results[i].reason ? results[i].reason.message : 'nessun risultato'}`).join(' · ');
   }
 
-  async function fromGoogle(isbn) {
-    const data = await fetchJson(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`);
-    const v = data.items && data.items[0] && data.items[0].volumeInfo;
-    if (!v) return null;
+  // Chiave Google Books facoltativa (gratuita): senza chiave Google rifiuta quasi tutte le richieste
+  let googleKey = '';
+  function configure(opts = {}) {
+    if ('googleKey' in opts) googleKey = String(opts.googleKey || '').trim();
+  }
+  const withKey = url => (googleKey ? `${url}&key=${encodeURIComponent(googleKey)}` : url);
+
+  // ISBN-10 corrispondente a un ISBN-13 978… (le edizioni vecchie sono spesso registrate così)
+  function to10(isbn13) {
+    if (!/^978\d{10}$/.test(isbn13)) return '';
+    const body = isbn13.slice(3, 12);
+    const sum = [...body].reduce((acc, d, i) => acc + (+d) * (10 - i), 0);
+    const check = (11 - (sum % 11)) % 11;
+    return body + (check === 10 ? 'X' : String(check));
+  }
+
+  function fromGoogleVolume(v) {
     return {
       title: [v.title, v.subtitle].filter(Boolean).join(': '),
       author: (v.authors || []).join(', '),
@@ -73,9 +86,17 @@ const BookLookup = (() => {
     };
   }
 
+  async function fromGoogle(isbn) {
+    const data = await fetchJson(withKey(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`), googleKey ? 8000 : 4000);
+    const v = data.items && data.items[0] && data.items[0].volumeInfo;
+    return v ? fromGoogleVolume(v) : null;
+  }
+
+  // Open Library, scheda dell'edizione: prova sia l'ISBN-13 sia l'ISBN-10
   async function fromOpenLibrary(isbn) {
-    const data = await fetchJson(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&jscmd=data&format=json`);
-    const v = data[`ISBN:${isbn}`];
+    const keys = [isbn, to10(isbn)].filter(Boolean).map(i => 'ISBN:' + i);
+    const data = await fetchJson(`https://openlibrary.org/api/books?bibkeys=${keys.join(',')}&jscmd=data&format=json`, 10000);
+    const v = keys.map(k => data[k]).find(Boolean);
     if (!v) return null;
     return {
       title: [v.title, v.subtitle].filter(Boolean).join(': '),
@@ -89,28 +110,53 @@ const BookLookup = (() => {
     };
   }
 
-  // Cerca su tutte le fonti e completa i campi mancanti della prima con quelli della seconda
+  // Open Library, ricerca per ISBN: trova anche l'opera quando la scheda di quell'edizione è incompleta
+  async function fromOpenLibrarySearch(isbn) {
+    const fields = 'title,subtitle,author_name,first_publish_year,cover_i,subject,publisher';
+    const data = await fetchJson(`https://openlibrary.org/search.json?isbn=${isbn}&limit=1&fields=${fields}`, 10000);
+    const d = (data.docs || [])[0];
+    if (!d) return null;
+    return {
+      title: [d.title, d.subtitle].filter(Boolean).join(': '),
+      author: (d.author_name || []).join(', '),
+      year: d.first_publish_year ? String(d.first_publish_year) : '',
+      publisher: (d.publisher || [])[0] || '',
+      language: '',
+      subjects: (d.subject || []).slice(0, 8),
+      cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg` : '',
+      source: 'Open Library',
+    };
+  }
+
+  const ISBN_SOURCES = [
+    ['Google Books', fromGoogle],
+    ['Open Library', fromOpenLibrary],
+    ['Open Library (ricerca)', fromOpenLibrarySearch],
+  ];
+
+  // Interroga tutte le fonti in parallelo; la prima che risponde (in quest'ordine) dà i dati,
+  // le altre completano i campi mancanti (copertina, temi, editore…)
   async function byIsbn(input) {
     const isbn = normalizeIsbn(input);
     if (!isbn) throw new Error('ISBN non valido');
+    const settled = await Promise.allSettled(ISBN_SOURCES.map(([, fn]) => fn(isbn)));
     let result = null;
-    const errors = [];
-    for (const source of [fromGoogle, fromOpenLibrary]) {
-      try {
-        const r = await source(isbn);
-        if (!r) continue;
-        if (!result) { result = r; continue; }
-        for (const k of Object.keys(r)) {
-          const empty = Array.isArray(result[k]) ? !result[k].length : !result[k];
-          if (empty && k !== 'source') result[k] = r[k];
-        }
-        break;
-      } catch (err) {
-        errors.push(`${source === fromGoogle ? 'Google Books' : 'Open Library'}: ${err.message}`);
+    for (const r of settled) {
+      if (r.status !== 'fulfilled' || !r.value) continue;
+      if (!result) { result = { ...r.value }; continue; }
+      for (const k of Object.keys(r.value)) {
+        const empty = Array.isArray(result[k]) ? !result[k].length : !result[k];
+        if (empty && k !== 'source') result[k] = r.value[k];
       }
     }
     if (!result) {
-      throw new Error(errors.length === 2 ? 'Ricerca online non riuscita. ' + errors.join(' · ') : 'Nessun libro trovato per questo ISBN');
+      if (settled.every(r => r.status === 'rejected')) {
+        throw new Error('Ricerca online non riuscita. ' + describeFailures(settled, ISBN_SOURCES.map(([n]) => n)));
+      }
+      const googleDown = settled[0].status === 'rejected';
+      throw new Error('Questo ISBN non è nelle banche dati gratuite' +
+        (googleDown && !googleKey ? ' (Google Books, che ha più libri italiani, risponde solo con una chiave: vedi Altro)' : '') +
+        '. Prova a scrivere il titolo e scegli un suggerimento');
     }
     return { isbn, ...result };
   }
@@ -120,7 +166,7 @@ const BookLookup = (() => {
 
   async function titleFromGoogle(q, signal) {
     const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent('intitle:' + q)}&maxResults=8&printType=books`;
-    const data = await fetchJson(url, 5000, signal); // senza chiave Google risponde spesso 429: in quel caso conta Open Library
+    const data = await fetchJson(withKey(url), googleKey ? 8000 : 5000, signal); // senza chiave Google risponde spesso 429: in quel caso conta Open Library
     return (data.items || []).map(it => it.volumeInfo || {}).filter(v => v.title).map(v => {
       const ids = v.industryIdentifiers || [];
       const isbn = normalizeIsbn((ids.find(i => i.type === 'ISBN_13') || ids.find(i => i.type === 'ISBN_10') || {}).identifier);
@@ -210,7 +256,7 @@ const BookLookup = (() => {
     const checks = [
       ['Open Library (titolo)', 'https://openlibrary.org/search.json?q=nome%20della%20rosa&lang=it&limit=3&fields=title', d => (d.docs || []).length],
       ['Open Library (ISBN)', 'https://openlibrary.org/api/books?bibkeys=ISBN:9788845278655&jscmd=data&format=json', d => Object.keys(d).length],
-      ['Google Books', 'https://www.googleapis.com/books/v1/volumes?q=intitle:nome%20della%20rosa&maxResults=3', d => (d.items || []).length],
+      [googleKey ? 'Google Books (con la tua chiave)' : 'Google Books (senza chiave)', withKey('https://www.googleapis.com/books/v1/volumes?q=intitle:nome%20della%20rosa&maxResults=3'), d => (d.items || []).length],
     ];
     const out = [];
     for (const [name, url, count] of checks) {
@@ -223,6 +269,13 @@ const BookLookup = (() => {
       }
     }
     try {
+      const t0 = performance.now();
+      const r = await byIsbn('9788845278655');
+      out.push({ name: 'Ricerca ISBN 9788845278655', ok: true, ms: Math.round(performance.now() - t0), detail: `${r.title} (da ${r.source})` });
+    } catch (err) {
+      out.push({ name: 'Ricerca ISBN 9788845278655', ok: false, ms: 0, detail: err.message });
+    }
+    try {
       const r = await searchByTitle('nome della ro');
       out.push({ name: 'Suggerimenti per "nome della ro"', ok: r.length > 0, ms: 0, detail: r.length ? r.slice(0, 3).map(x => x.title).join(' / ') : 'nessun risultato' });
     } catch (err) {
@@ -231,5 +284,5 @@ const BookLookup = (() => {
     return out;
   }
 
-  return { normalizeIsbn, isBookBarcode, byIsbn, searchByTitle, diagnose };
+  return { normalizeIsbn, isBookBarcode, byIsbn, searchByTitle, diagnose, configure };
 })();

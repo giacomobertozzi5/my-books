@@ -6,7 +6,7 @@ Web app personale (PWA) per tenere il database dei libri da leggere, da installa
 
 - **Libri** con titolo, autore, paese, anno, temi e note.
 - **Suggerimenti dal titolo**: mentre scrivi il titolo compaiono i libri corrispondenti; scegliendone uno si compilano autore, anno (prima pubblicazione), ISBN, editore e copertina.
-- **Scansione ISBN** con la fotocamera (o scrivendo il codice): titolo, autore, anno, editore e copertina si compilano da soli, con temi suggeriti. Dati da Google Books e Open Library.
+- **Scansione ISBN** con la fotocamera (o scrivendo il codice): titolo, autore, anno, editore e copertina si compilano da soli, con temi suggeriti. Dati da Open Library e Google Books (per Google conviene una chiave gratuita, da inserire in Altro).
 - **Liste**: Da leggere, Da valutare, In lettura, Già letti, più quelle che crei tu.
 - **Filtri e raggruppamenti** per autore, paese, tema e lista, con ricerca libera.
 - **Esplora** gli autori, i paesi e i temi con il numero di libri per ciascuno.
