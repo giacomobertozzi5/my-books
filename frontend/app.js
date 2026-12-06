@@ -248,7 +248,10 @@ function renderForm(view, id, query) {
         <input type="hidden" name="cover" value="${esc(b?.cover)}">
         <input type="hidden" name="publisher" value="${esc(b?.publisher)}">
       </section>
-      <label>Titolo *<input name="title" required value="${esc(b?.title)}" placeholder="Es. Il barone rampante"></label>
+      <div class="title-field">
+        <label>Titolo *<input name="title" required value="${esc(b?.title)}" placeholder="Es. Il barone rampante" autocomplete="off" aria-autocomplete="list" aria-controls="titleSuggest"></label>
+        <div class="suggest" id="titleSuggest" role="listbox" hidden></div>
+      </div>
       <label>Autore<input name="author" list="dl-author" value="${esc(b?.author)}" placeholder="Es. Italo Calvino"></label>
       ${datalist('dl-author', 'author')}
       <div class="row">
@@ -273,7 +276,7 @@ function renderForm(view, id, query) {
   const sugg = $('#themeSuggest');
   if (sugg) sugg.addEventListener('click', addThemeFromChip);
 
-  setupIsbnLookup(id);
+  setupAutoFill(id);
 
   $('#bookForm').addEventListener('submit', e => {
     e.preventDefault();
@@ -299,21 +302,47 @@ function renderForm(view, id, query) {
   });
 }
 
-// Scansione / ricerca ISBN dentro il modulo: compila i campi vuoti (o quelli già compilati da una ricerca precedente)
-function setupIsbnLookup(currentId) {
+// Compilazione automatica nel modulo: da ISBN (scansione o scritto) o scegliendo un suggerimento mentre si scrive il titolo.
+// Riempie i campi vuoti, o quelli già compilati da una ricerca precedente; non tocca quello che hai scritto tu.
+function setupAutoFill(currentId) {
   const form = $('#bookForm');
   const box = $('#isbnResult');
   const autoFilled = new Set();
 
   const show = html => { box.hidden = false; box.innerHTML = html; };
-  const fill = (name, value) => {
+  const fill = (name, value, force = false) => {
     const input = form.elements[name];
     if (!value || !input) return;
-    if (!input.value.trim() || autoFilled.has(name)) {
+    if (force || !input.value.trim() || autoFilled.has(name)) {
       input.value = value;
       autoFilled.add(name);
     }
   };
+
+  // Applica i dati trovati al modulo e mostra il riquadro col libro
+  function applyInfo(info, { forceTitle = false } = {}) {
+    fill('title', info.title, forceTitle);
+    fill('author', info.author);
+    fill('year', info.year);
+    fill('isbn', info.isbn);
+    form.elements.publisher.value = info.publisher || form.elements.publisher.value;
+    if (info.cover) form.elements.cover.value = info.cover;
+    const dupe = (info.isbn && L.findByIsbn(info.isbn)) ||
+      L.query({}).find(x => same(x.title, info.title) && (!info.author || same(x.author, info.author)));
+    show(`
+      ${dupe && dupe.id !== currentId ? `<p class="warn">Attenzione: hai già <a href="#/libro/${dupe.id}">${esc(dupe.title)}</a></p>` : ''}
+      <div class="found">
+        ${info.cover ? `<img src="${esc(info.cover)}" alt="" onerror="this.remove()">` : ''}
+        <div>
+          <b>${esc(info.title)}</b>
+          <div class="hint">${esc([info.author, info.publisher, info.year].filter(Boolean).join(' · '))}</div>
+          <div class="hint small-left">Dati da ${esc(info.source)}. Controlla anno, paese e temi.</div>
+        </div>
+      </div>
+      ${info.subjects.length ? `<div class="chips small" id="subjectSuggest">${info.subjects.slice(0, 6).map(t => `<button type="button" class="chip" data-theme="${esc(t)}">＋ ${esc(t)}</button>`).join('')}</div>` : ''}`);
+    const subj = $('#subjectSuggest');
+    if (subj) subj.addEventListener('click', addThemeFromChip);
+  }
 
   async function lookup(raw) {
     const isbn = BookLookup.normalizeIsbn(raw);
@@ -326,24 +355,7 @@ function setupIsbnLookup(currentId) {
     }
     show('<p class="hint">Cerco il libro…</p>');
     try {
-      const info = await BookLookup.byIsbn(isbn);
-      fill('title', info.title);
-      fill('author', info.author);
-      fill('year', info.year);
-      form.elements.publisher.value = info.publisher || form.elements.publisher.value;
-      if (info.cover) form.elements.cover.value = info.cover;
-      show(`
-        <div class="found">
-          ${info.cover ? `<img src="${esc(info.cover)}" alt="" onerror="this.remove()">` : ''}
-          <div>
-            <b>${esc(info.title)}</b>
-            <div class="hint">${esc([info.author, info.publisher, info.year].filter(Boolean).join(' · '))}</div>
-            <div class="hint small-left">Dati da ${esc(info.source)}. L’anno è quello di questa edizione: controlla e completa paese e temi.</div>
-          </div>
-        </div>
-        ${info.subjects.length ? `<div class="chips small" id="subjectSuggest">${info.subjects.slice(0, 6).map(t => `<button type="button" class="chip" data-theme="${esc(t)}">＋ ${esc(t)}</button>`).join('')}</div>` : ''}`);
-      const subj = $('#subjectSuggest');
-      if (subj) subj.addEventListener('click', addThemeFromChip);
+      applyInfo(await BookLookup.byIsbn(isbn));
     } catch (err) {
       show(`<p class="hint">${esc(err.message)}. Puoi compilare i campi a mano.</p>`);
     }
@@ -358,6 +370,56 @@ function setupIsbnLookup(currentId) {
     const isbn = await Scanner.scan();
     if (isbn) lookup(isbn);
   });
+
+  // ---- suggerimenti mentre si scrive il titolo ----
+  const titleInput = form.elements.title;
+  const list = $('#titleSuggest');
+  let results = [];
+  let timer = null;
+  let ctrl = null;
+
+  const hideList = () => { list.hidden = true; list.innerHTML = ''; };
+  const showList = html => { list.hidden = false; list.innerHTML = html; };
+
+  async function search(q) {
+    if (ctrl) ctrl.abort();
+    ctrl = new AbortController();
+    const mine = ctrl;
+    showList('<div class="suggest-msg">Cerco…</div>');
+    try {
+      results = await BookLookup.searchByTitle(q, { signal: mine.signal });
+      if (mine !== ctrl || titleInput.value.trim() !== q) return; // nel frattempo hai scritto altro
+      if (!results.length) { showList('<div class="suggest-msg">Nessun libro trovato: continua a scrivere o compila a mano.</div>'); return; }
+      showList(results.map((r, i) => `
+        <button type="button" class="suggest-item" role="option" data-i="${i}">
+          ${r.cover ? `<img src="${esc(r.cover)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : '<span class="noimg">📕</span>'}
+          <span><b>${esc(r.title)}</b><small>${esc([r.author, r.year].filter(Boolean).join(' · '))}</small></span>
+        </button>`).join('') + '<button type="button" class="suggest-close" data-close>Chiudi suggerimenti</button>');
+    } catch (err) {
+      if (mine === ctrl && err.name !== 'AbortError') showList(`<div class="suggest-msg">${esc(err.message)}</div>`);
+    }
+  }
+
+  titleInput.addEventListener('input', () => {
+    clearTimeout(timer);
+    autoFilled.delete('title'); // il titolo ora l'hai scritto tu
+    const q = titleInput.value.trim();
+    if (q.length < 3) { if (ctrl) ctrl.abort(); hideList(); return; }
+    timer = setTimeout(() => search(q), 450);
+  });
+  titleInput.addEventListener('keydown', e => { if (e.key === 'Escape') hideList(); });
+  // mousedown/touch sulla lista non deve far perdere il focus prima del tocco
+  list.addEventListener('pointerdown', e => e.preventDefault());
+  list.addEventListener('click', e => {
+    if (e.target.closest('[data-close]')) { hideList(); return; }
+    const item = e.target.closest('[data-i]');
+    if (!item) return;
+    const r = results[+item.dataset.i];
+    hideList();
+    applyInfo(r, { forceTitle: true });
+    form.querySelector('.isbn-box').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+  titleInput.addEventListener('blur', () => setTimeout(hideList, 150));
 }
 
 function addThemeFromChip(e) {

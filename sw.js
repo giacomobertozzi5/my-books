@@ -1,5 +1,5 @@
 // Funziona offline: serve i file dalla cache e li aggiorna in background.
-const CACHE = 'libri-v2';
+const CACHE = 'libri-v3';
 const FILES = ['./', 'index.html', 'manifest.webmanifest',
   'backend/storage.js', 'backend/isbn.js', 'backend/library.js',
   'frontend/app.js', 'frontend/scanner.js', 'frontend/styles.css', 'frontend/vendor/zxing.min.js',
