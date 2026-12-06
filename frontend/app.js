@@ -1,0 +1,442 @@
+'use strict';
+// FRONT END · schermate e interazioni.
+// Qui c'è solo l'interfaccia: tutti i dati passano dalle funzioni di Library (backend/library.js).
+
+const L = Library;
+const $ = sel => document.querySelector(sel);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const same = (a, b) => (a || '').trim().toLocaleLowerCase('it') === (b || '').trim().toLocaleLowerCase('it');
+
+// ---------- Routing ----------
+function parseHash() {
+  const h = location.hash.replace(/^#/, '') || '/';
+  const [path, qs] = h.split('?');
+  return { parts: path.split('/').filter(Boolean), query: new URLSearchParams(qs || '') };
+}
+
+function buildHash(path, params) {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v) qs.set(k, v);
+  const s = qs.toString();
+  return '#' + path + (s ? '?' + s : '');
+}
+
+function setHeader(title, { back = false, tab = null } = {}) {
+  $('#title').textContent = title;
+  $('#backBtn').hidden = !back;
+  document.querySelectorAll('.tabbar a').forEach(a => a.classList.toggle('active', a.dataset.tab === tab));
+}
+
+function route() {
+  const { parts, query } = parseHash();
+  const view = $('#view');
+  window.scrollTo(0, 0);
+  const [p0, p1] = parts;
+  if (!p0) return renderBooks(view, query);
+  if (p0 === 'libro' && p1) return renderDetail(view, p1);
+  if (p0 === 'nuovo') return renderForm(view, null, query);
+  if (p0 === 'modifica' && p1) return renderForm(view, p1, query);
+  if (p0 === 'liste') return renderLists(view);
+  if (p0 === 'esplora') return renderBrowse(view, query);
+  if (p0 === 'impostazioni') return renderSettings(view);
+  location.hash = '#/';
+}
+
+// ---------- Componenti ----------
+function stars(n) {
+  if (!n) return '';
+  return `<span class="stars" aria-label="${n} stelle su 5">${'★'.repeat(n)}${'☆'.repeat(5 - n)}</span>`;
+}
+
+function bookCard(b) {
+  const meta = [b.author, b.country, b.year].filter(Boolean).map(esc).join(' · ');
+  const lists = b.lists.map(L.getList).filter(Boolean);
+  return `
+    <a class="card" href="#/libro/${b.id}">
+      <div class="card-main">
+        <div class="card-title">${esc(b.title)}</div>
+        ${meta ? `<div class="card-meta">${meta}</div>` : ''}
+        <div class="card-tags">
+          ${lists.map(l => `<span class="badge">${l.emoji} ${esc(l.name)}</span>`).join('')}
+          ${b.themes.map(t => `<span class="tag">${esc(t)}</span>`).join('')}
+        </div>
+      </div>
+      ${stars(b.rating)}
+    </a>`;
+}
+
+// ---------- Vista: elenco libri ----------
+let filters = {};
+
+function renderBooks(view, query) {
+  filters = {
+    q: query.get('q') || '',
+    lista: query.get('lista') || '',
+    autore: query.get('autore') || '',
+    paese: query.get('paese') || '',
+    tema: query.get('tema') || '',
+    ordina: query.get('ordina') || 'recenti',
+    raggruppa: query.get('raggruppa') || '',
+  };
+  const list = filters.lista && L.getList(filters.lista);
+  setHeader(list ? `${list.emoji} ${list.name}` : 'Libri', { tab: 'books', back: !!list });
+
+  const opt = (values, sel, allLabel) =>
+    `<option value="">${allLabel}</option>` +
+    values.map(v => `<option value="${esc(v.value ?? v.label)}" ${same(v.value ?? v.label, sel) ? 'selected' : ''}>${esc(v.label)}${v.count != null ? ` (${v.count})` : ''}</option>`).join('');
+  const choice = (key, pairs) => pairs.map(([v, l]) => `<option value="${v}" ${filters[key] === v ? 'selected' : ''}>${l}</option>`).join('');
+  const activeCount = ['lista', 'autore', 'paese', 'tema'].filter(k => filters[k]).length;
+
+  view.innerHTML = `
+    <div class="search">
+      <input id="q" type="search" placeholder="Cerca titolo, autore, tema…" value="${esc(filters.q)}" autocomplete="off">
+    </div>
+    <details class="filters" ${activeCount ? 'open' : ''}>
+      <summary>Filtri e ordinamento${activeCount ? ` · <b>${activeCount} attivi</b>` : ''}</summary>
+      <div class="filter-grid">
+        <label>Lista<select data-f="lista">${opt(L.allLists().map(l => ({ value: l.id, label: `${l.emoji} ${l.name}` })), filters.lista, 'Tutte')}</select></label>
+        <label>Autore<select data-f="autore">${opt(L.distinct('author'), filters.autore, 'Tutti')}</select></label>
+        <label>Paese<select data-f="paese">${opt(L.distinct('country'), filters.paese, 'Tutti')}</select></label>
+        <label>Tema<select data-f="tema">${opt(L.distinct('theme'), filters.tema, 'Tutti')}</select></label>
+        <label>Ordina per<select data-f="ordina">${choice('ordina', [['recenti', 'Aggiunti di recente'], ['titolo', 'Titolo'], ['autore', 'Autore'], ['voto', 'Voto'], ['anno', 'Anno']])}</select></label>
+        <label>Raggruppa per<select data-f="raggruppa">${choice('raggruppa', [['', 'Nessuno'], ['autore', 'Autore'], ['paese', 'Paese'], ['tema', 'Tema'], ['lista', 'Lista']])}</select></label>
+      </div>
+      ${activeCount ? '<button class="link-btn" id="clearFilters">Rimuovi filtri</button>' : ''}
+    </details>
+    <div id="results"></div>`;
+
+  // replaceState aggiorna l'indirizzo senza ridisegnare: il "indietro" ritrova i filtri
+  const sync = () => history.replaceState(null, '', buildHash('/', filters));
+
+  $('#q').addEventListener('input', e => { filters.q = e.target.value; sync(); renderResults(); });
+  view.querySelectorAll('select[data-f]').forEach(s => s.addEventListener('change', () => {
+    filters[s.dataset.f] = s.value;
+    sync();
+    if (s.dataset.f === 'lista') return route(); // aggiorna anche il titolo
+    renderResults();
+  }));
+  const clear = $('#clearFilters');
+  if (clear) clear.addEventListener('click', () => { location.hash = buildHash('/', { q: filters.q }); });
+
+  renderResults();
+}
+
+function renderResults() {
+  const el = $('#results');
+  if (!el) return;
+  if (!L.stats().books) {
+    el.innerHTML = `<div class="empty"><p>Ancora nessun libro.</p><a class="btn" href="#/nuovo">＋ Aggiungi il primo libro</a></div>`;
+    return;
+  }
+  const books = L.query(filters);
+  if (!books.length) {
+    el.innerHTML = `<div class="empty"><p>Nessun libro corrisponde alla ricerca.</p></div>`;
+    return;
+  }
+  const count = `<div class="count">${books.length} ${books.length === 1 ? 'libro' : 'libri'}</div>`;
+  if (!filters.raggruppa) {
+    el.innerHTML = count + books.map(bookCard).join('');
+    return;
+  }
+  el.innerHTML = count + L.group(books, filters.raggruppa).map(g => `
+    <h2 class="group">${esc(g.label)} <small>${g.books.length}</small></h2>
+    ${g.books.map(bookCard).join('')}`).join('');
+}
+
+// ---------- Vista: scheda libro ----------
+function renderDetail(view, id) {
+  const b = L.getBook(id);
+  if (!b) { location.hash = '#/'; return; }
+  setHeader('Libro', { back: true, tab: 'books' });
+  const isRead = b.lists.includes(L.READ_LIST);
+  const hasReview = isRead || b.rating || b.review;
+  const link = (key, val) => `<a href="${buildHash('/', { [key]: val })}">${esc(val)}</a>`;
+
+  view.innerHTML = `
+    <article class="detail">
+      <h2 class="detail-title">${esc(b.title)}</h2>
+      <dl class="facts">
+        ${b.author ? `<dt>Autore</dt><dd>${link('autore', b.author)}</dd>` : ''}
+        ${b.country ? `<dt>Paese</dt><dd>${link('paese', b.country)}</dd>` : ''}
+        ${b.year ? `<dt>Anno</dt><dd>${esc(b.year)}</dd>` : ''}
+        ${b.themes.length ? `<dt>Temi</dt><dd class="card-tags">${b.themes.map(t => `<a class="tag" href="${buildHash('/', { tema: t })}">${esc(t)}</a>`).join('')}</dd>` : ''}
+      </dl>
+      ${b.notes ? `<section><h3>Note</h3><p class="prewrap">${esc(b.notes)}</p></section>` : ''}
+
+      <section>
+        <h3>Liste</h3>
+        <div class="chips" id="listChips">
+          ${L.allLists().map(l => `<button class="chip ${b.lists.includes(l.id) ? 'on' : ''}" data-list="${l.id}">${l.emoji} ${esc(l.name)}</button>`).join('')}
+        </div>
+      </section>
+
+      <section id="reviewSection" class="review ${hasReview ? '' : 'muted'}">
+        <h3>La mia recensione</h3>
+        ${hasReview ? '' : '<p class="hint">Quando lo metti in “Già letti” potrai scrivere qui cosa ne pensi.</p>'}
+        <div class="rate" id="rate">
+          ${[1, 2, 3, 4, 5].map(n => `<button data-rate="${n}" class="${n <= (b.rating || 0) ? 'on' : ''}" aria-label="${n} stelle">★</button>`).join('')}
+        </div>
+        <label>Letto il<input type="date" id="readDate" value="${esc(b.readDate)}"></label>
+        <label>Cosa ne penso<textarea id="review" rows="6" placeholder="Impressioni, citazioni, a chi lo consiglierei…">${esc(b.review)}</textarea></label>
+        <button class="btn" id="saveReview">Salva recensione</button>
+      </section>
+
+      <div class="actions">
+        <a class="btn secondary" href="#/modifica/${b.id}">Modifica dati</a>
+        <button class="btn danger" id="deleteBook">Elimina</button>
+      </div>
+      <p class="hint small">Aggiunto il ${new Date(b.createdAt).toLocaleDateString('it-IT')}</p>
+    </article>`;
+
+  $('#listChips').addEventListener('click', e => {
+    const btn = e.target.closest('[data-list]');
+    if (!btn) return;
+    const updated = L.toggleBookList(id, btn.dataset.list);
+    renderDetail(view, id);
+    if (btn.dataset.list === L.READ_LIST && updated.lists.includes(L.READ_LIST)) {
+      $('#reviewSection').scrollIntoView({ behavior: 'smooth' });
+      toast('Segnato come letto. Scrivi la recensione!');
+    }
+  });
+
+  let rating = b.rating || 0;
+  $('#rate').addEventListener('click', e => {
+    const btn = e.target.closest('[data-rate]');
+    if (!btn) return;
+    const n = +btn.dataset.rate;
+    rating = rating === n ? 0 : n; // ri-toccare la stessa stella toglie il voto
+    $('#rate').querySelectorAll('button').forEach(x => x.classList.toggle('on', +x.dataset.rate <= rating));
+  });
+
+  $('#saveReview').addEventListener('click', () => {
+    L.saveReview(id, { rating, review: $('#review').value, readDate: $('#readDate').value });
+    toast('Recensione salvata');
+    renderDetail(view, id);
+  });
+
+  $('#deleteBook').addEventListener('click', () => {
+    if (!confirm(`Eliminare “${b.title}”?`)) return;
+    L.deleteBook(id);
+    toast('Libro eliminato');
+    location.hash = '#/';
+  });
+}
+
+// ---------- Vista: nuovo / modifica ----------
+function renderForm(view, id, query) {
+  const b = id ? L.getBook(id) : null;
+  if (id && !b) { location.hash = '#/'; return; }
+  setHeader(b ? 'Modifica libro' : 'Nuovo libro', { back: true, tab: 'books' });
+  const preList = query.get('lista');
+  const selected = new Set(b ? b.lists : [preList && L.getList(preList) ? preList : 'da-leggere']);
+  const datalist = (idd, field) => `<datalist id="${idd}">${L.distinct(field).map(v => `<option value="${esc(v.label)}">`).join('')}</datalist>`;
+  const themes = L.distinct('theme');
+
+  view.innerHTML = `
+    <form id="bookForm" class="form" autocomplete="off">
+      <label>Titolo *<input name="title" required value="${esc(b?.title)}" placeholder="Es. Il barone rampante"></label>
+      <label>Autore<input name="author" list="dl-author" value="${esc(b?.author)}" placeholder="Es. Italo Calvino"></label>
+      ${datalist('dl-author', 'author')}
+      <div class="row">
+        <label>Paese<input name="country" list="dl-country" value="${esc(b?.country)}" placeholder="Es. Italia"></label>
+        <label class="narrow">Anno<input name="year" inputmode="numeric" value="${esc(b?.year)}" placeholder="1957"></label>
+      </div>
+      ${datalist('dl-country', 'country')}
+      <label>Temi <span class="hint">(separati da virgola)</span>
+        <input name="themes" id="themesInput" value="${esc((b?.themes || []).join(', '))}" placeholder="Es. romanzo storico, guerra, famiglia">
+      </label>
+      ${themes.length ? `<div class="chips small" id="themeSuggest">${themes.map(t => `<button type="button" class="chip" data-theme="${esc(t.label)}">＋ ${esc(t.label)}</button>`).join('')}</div>` : ''}
+      <fieldset>
+        <legend>Liste</legend>
+        <div class="chips">
+          ${L.allLists().map(l => `<label class="chip check"><input type="checkbox" name="lists" value="${l.id}" ${selected.has(l.id) ? 'checked' : ''}> ${l.emoji} ${esc(l.name)}</label>`).join('')}
+        </div>
+      </fieldset>
+      <label>Note<textarea name="notes" rows="4" placeholder="Chi me l'ha consigliato, perché mi incuriosisce…">${esc(b?.notes)}</textarea></label>
+      <button class="btn" type="submit">${b ? 'Salva modifiche' : 'Aggiungi libro'}</button>
+    </form>`;
+
+  const sugg = $('#themeSuggest');
+  if (sugg) sugg.addEventListener('click', e => {
+    const btn = e.target.closest('[data-theme]');
+    if (!btn) return;
+    const input = $('#themesInput');
+    const cur = input.value.split(',').map(t => t.trim()).filter(Boolean);
+    if (!cur.some(t => same(t, btn.dataset.theme))) cur.push(btn.dataset.theme);
+    input.value = cur.join(', ');
+  });
+
+  $('#bookForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const data = {
+      title: fd.get('title'), author: fd.get('author'), country: fd.get('country'), year: fd.get('year'),
+      themes: fd.get('themes'), notes: fd.get('notes'), lists: fd.getAll('lists'),
+    };
+    try {
+      if (b) {
+        L.updateBook(id, data);
+        toast('Modifiche salvate');
+        history.back();
+      } else {
+        const created = L.addBook(data);
+        toast('Libro aggiunto');
+        location.replace(`#/libro/${created.id}`);
+      }
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+}
+
+// ---------- Vista: liste ----------
+function renderLists(view) {
+  setHeader('Liste', { tab: 'lists' });
+  const none = L.stats().withoutList;
+  view.innerHTML = `
+    <div class="menu">
+      ${L.allLists().map(l => `
+        <div class="menu-item">
+          <a href="${buildHash('/', { lista: l.id })}"><span class="emoji">${l.emoji}</span>${esc(l.name)}<span class="num">${L.countInList(l.id)}</span></a>
+          <button class="icon-btn small" data-edit="${l.id}" aria-label="Modifica lista">✎</button>
+        </div>`).join('')}
+    </div>
+    ${none ? `<p class="hint">${none} ${none === 1 ? 'libro non è' : 'libri non sono'} in nessuna lista.</p>` : ''}
+    <form id="newList" class="inline-form">
+      <input name="emoji" class="emoji-input" value="📌" aria-label="Emoji">
+      <input name="name" placeholder="Nuova lista (es. Regali, Consigliati da…)" required>
+      <button class="btn" type="submit">Crea</button>
+    </form>`;
+
+  $('#newList').addEventListener('submit', e => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try { L.addList(fd.get('name'), fd.get('emoji')); } catch (err) { toast(err.message); }
+    renderLists(view);
+  });
+
+  view.querySelectorAll('[data-edit]').forEach(btn => btn.addEventListener('click', () => {
+    const l = L.getList(btn.dataset.edit);
+    const name = prompt('Nome della lista (lascia vuoto per eliminarla):', l.name);
+    if (name === null) return;
+    try {
+      if (!name.trim()) {
+        if (l.id === L.READ_LIST) throw new Error('La lista “Già letti” non si può eliminare');
+        if (!confirm(`Eliminare la lista “${l.name}”? I libri restano nel database.`)) return;
+        L.deleteList(l.id);
+      } else {
+        L.renameList(l.id, name);
+      }
+    } catch (err) { toast(err.message); }
+    renderLists(view);
+  }));
+}
+
+// ---------- Vista: esplora per autore / paese / tema ----------
+function renderBrowse(view, query) {
+  const per = query.get('per') || 'autore';
+  setHeader('Esplora', { tab: 'browse' });
+  const field = { autore: 'author', paese: 'country', tema: 'theme' }[per] || 'author';
+  const values = L.distinct(field);
+  view.innerHTML = `
+    <div class="segmented">
+      ${[['autore', 'Autori'], ['paese', 'Paesi'], ['tema', 'Temi']].map(([k, l]) => `<a href="#/esplora?per=${k}" class="${per === k ? 'on' : ''}">${l}</a>`).join('')}
+    </div>
+    ${values.length ? `<div class="menu">
+      ${values.map(v => `<div class="menu-item"><a href="${buildHash('/', { [per]: v.label })}">${esc(v.label)}<span class="num">${v.count}</span></a></div>`).join('')}
+    </div>` : `<div class="empty"><p>Nessun dato ancora: aggiungi ${per === 'tema' ? 'dei temi' : per === 'paese' ? 'il paese' : "l'autore"} ai tuoi libri.</p></div>`}`;
+}
+
+// ---------- Vista: altro (statistiche, backup, installazione) ----------
+function renderSettings(view) {
+  setHeader('Altro', { tab: 'settings' });
+  const s = L.stats();
+  const standalone = window.navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  view.innerHTML = `
+    <section class="stats">
+      <div><b>${s.books}</b><span>libri</span></div>
+      <div><b>${s.read}</b><span>letti</span></div>
+      <div><b>${s.reviewed}</b><span>recensiti</span></div>
+    </section>
+
+    <section class="panel">
+      <h3>Backup</h3>
+      <p class="hint">I dati restano solo su questo iPhone. Fai ogni tanto un backup e salvalo su iCloud Drive (File).</p>
+      <button class="btn" id="exportJson">Esporta backup (.json)</button>
+      <button class="btn secondary" id="exportCsv">Esporta tabella (.csv)</button>
+      <label class="btn secondary file-btn">Ripristina da backup…<input type="file" id="importFile" accept=".json,application/json" hidden></label>
+    </section>
+
+    ${standalone ? '' : `<section class="panel">
+      <h3>Installa sull'iPhone</h3>
+      <ol class="hint">
+        <li>Apri questa pagina in <b>Safari</b>.</li>
+        <li>Tocca il tasto <b>Condividi</b> (il quadrato con la freccia).</li>
+        <li>Scegli <b>Aggiungi alla schermata Home</b>.</li>
+      </ol>
+      <p class="hint">Usa sempre l'icona sulla Home: i dati dell'app installata sono separati da quelli di Safari.</p>
+    </section>`}`;
+
+  $('#exportJson').addEventListener('click', () =>
+    shareOrDownload(new File([L.exportJSON()], `libri-backup-${L.today()}.json`, { type: 'application/json' })));
+  $('#exportCsv').addEventListener('click', () =>
+    shareOrDownload(new File([L.exportCSV()], `libri-${L.today()}.csv`, { type: 'text/csv' })));
+  $('#importFile').addEventListener('change', async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const data = L.parseBackup(await file.text());
+      if (!confirm(`Il backup contiene ${data.books.length} libri. Sostituire i dati attuali (${s.books} libri)?`)) return;
+      await L.replaceAll(data);
+      toast('Backup ripristinato');
+      renderSettings(view);
+    } catch (err) {
+      toast('Impossibile leggere il backup: ' + err.message);
+    }
+  });
+}
+
+async function shareOrDownload(file) {
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: file.name }); return; }
+    catch (err) { if (err.name === 'AbortError') return; }
+  }
+  const url = URL.createObjectURL(file);
+  const a = Object.assign(document.createElement('a'), { href: url, download: file.name });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+// ---------- Varie ----------
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+}
+
+$('#backBtn').addEventListener('click', () => {
+  if (history.length > 1) history.back(); else location.hash = '#/';
+});
+$('#addBtn').addEventListener('click', () => {
+  const { parts, query } = parseHash();
+  const lista = !parts.length && query.get('lista');
+  location.hash = lista ? `#/nuovo?lista=${encodeURIComponent(lista)}` : '#/nuovo';
+});
+window.addEventListener('hashchange', route);
+
+(async function start() {
+  try {
+    await L.init({ onSaveError: err => toast('Errore nel salvataggio: ' + err) });
+  } catch (err) {
+    toast('Errore nel caricamento dati: ' + err);
+  }
+  route();
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+})();
