@@ -17,7 +17,13 @@ const Library = (() => {
   let onError = () => {};
 
   function freshState() {
-    return { version: 1, books: [], lists: DEFAULT_LISTS.map(l => ({ ...l })) };
+    return { version: 1, books: [], lists: DEFAULT_LISTS.map(l => ({ ...l })), backup: defaultBackup() };
+  }
+
+  // Impostazioni del backup: frequenza, data dell'ultimo backup, "ricordamelo più tardi"
+  const BACKUP_DAYS = { daily: 1, weekly: 7, monthly: 30, off: Infinity };
+  function defaultBackup() {
+    return { every: 'weekly', lastAt: '', snoozeUntil: '' };
   }
 
   // ---- utilità ----
@@ -249,13 +255,55 @@ const Library = (() => {
   }
 
   async function replaceAll(data) {
+    const backup = state.backup; // il ripristino non cambia le impostazioni del backup di questo telefono
     state = normalize(data);
+    state.backup = backup;
     await BookStorage.save(state);
+  }
+
+  // ---- backup programmato ----
+  const DAY = 24 * 60 * 60 * 1000;
+
+  function backupStatus(at = new Date()) {
+    const b = state.backup;
+    const last = b.lastAt ? new Date(b.lastAt) : null;
+    const days = BACKUP_DAYS[b.every] ?? 7;
+    const nextAt = last ? new Date(last.getTime() + days * DAY) : null;
+    const daysSince = last ? Math.floor((at - last) / DAY) : null;
+    const snoozed = b.snoozeUntil && new Date(b.snoozeUntil) > at;
+    // Scaduto se la frequenza è attiva, ci sono libri, e non c'è mai stato un backup o è passato il periodo
+    const due = b.every !== 'off' && state.books.length > 0 && !snoozed && (!last || at >= nextAt);
+    let next = nextAt && isFinite(nextAt) ? nextAt : null;
+    if (next && snoozed && new Date(b.snoozeUntil) > next) next = new Date(b.snoozeUntil);
+    return { every: b.every, lastAt: b.lastAt, nextAt: next ? next.toISOString() : '', daysSince, due };
+  }
+
+  function setBackupFrequency(every) {
+    if (!(every in BACKUP_DAYS)) throw new Error('Frequenza non valida');
+    state.backup.every = every;
+    state.backup.snoozeUntil = '';
+    persist();
+  }
+
+  function markBackupDone(at = new Date()) {
+    state.backup.lastAt = at.toISOString();
+    state.backup.snoozeUntil = '';
+    persist();
+  }
+
+  function snoozeBackup(at = new Date()) {
+    state.backup.snoozeUntil = new Date(at.getTime() + DAY).toISOString();
+    persist();
+  }
+
+  function backupFileName() {
+    return `libri-backup-${today()}.json`;
   }
 
   // Completa campi mancanti (dati vecchi o importati)
   function normalize(data) {
-    const s = { version: 1, books: data.books || [], lists: data.lists && data.lists.length ? data.lists : freshState().lists };
+    const s = { version: 1, books: data.books || [], lists: data.lists && data.lists.length ? data.lists : freshState().lists,
+      backup: { ...defaultBackup(), ...(data.backup || {}) } };
     s.books = s.books.map(b => ({ author: '', country: '', year: '', notes: '', rating: 0, review: '', readDate: '',
       createdAt: now(), ...b, themes: b.themes || [], lists: b.lists || [], id: b.id || uid() }));
     return s;
@@ -274,5 +322,6 @@ const Library = (() => {
     query, group, distinct,
     getList, allLists, countInList, addList, renameList, deleteList,
     stats, exportJSON, exportCSV, parseBackup, replaceAll,
+    backupStatus, setBackupFrequency, markBackupDone, snoozeBackup, backupFileName,
   };
 })();
