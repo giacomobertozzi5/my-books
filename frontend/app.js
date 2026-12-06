@@ -2,6 +2,7 @@
 // FRONT END · schermate e interazioni.
 // Qui c'è solo l'interfaccia: tutti i dati passano dalle funzioni di Library (backend/library.js).
 
+const APP_VERSION = '5';
 const L = Library;
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -501,6 +502,7 @@ function renderSettings(view) {
       <div><b>${s.read}</b><span>letti</span></div>
       <div><b>${s.reviewed}</b><span>recensiti</span></div>
     </section>
+    <p class="hint small">Versione app ${APP_VERSION}</p>
 
     <section class="panel">
       <h3>Backup</h3>
@@ -508,6 +510,13 @@ function renderSettings(view) {
       <button class="btn" id="exportJson">Esporta backup (.json)</button>
       <button class="btn secondary" id="exportCsv">Esporta tabella (.csv)</button>
       <label class="btn secondary file-btn">Ripristina da backup…<input type="file" id="importFile" accept=".json,application/json" hidden></label>
+    </section>
+
+    <section class="panel">
+      <h3>Ricerca online dei libri</h3>
+      <p class="hint">Controlla che le banche dati dei libri rispondano da questo telefono.</p>
+      <button class="btn secondary" id="diagBtn">Verifica ricerca online</button>
+      <div id="diagOut"></div>
     </section>
 
     ${standalone ? '' : `<section class="panel">
@@ -519,6 +528,14 @@ function renderSettings(view) {
       </ol>
       <p class="hint">Usa sempre l'icona sulla Home: i dati dell'app installata sono separati da quelli di Safari.</p>
     </section>`}`;
+
+  $('#diagBtn').addEventListener('click', async () => {
+    const out = $('#diagOut');
+    out.innerHTML = '<p class="hint">Verifico… (fino a qualche secondo)</p>';
+    const rows = await BookLookup.diagnose();
+    out.innerHTML = `<ul class="diag">${rows.map(r => `<li>${r.ok ? '✅' : '❌'} <b>${esc(r.name)}</b>${r.ms ? ` <small>${r.ms} ms</small>` : ''}<br><small>${esc(r.detail)}</small></li>`).join('')}</ul>
+      <p class="hint small-left">Versione app: ${APP_VERSION}</p>`;
+  });
 
   $('#exportJson').addEventListener('click', () =>
     shareOrDownload(new File([L.exportJSON()], `libri-backup-${L.today()}.json`, { type: 'application/json' })));

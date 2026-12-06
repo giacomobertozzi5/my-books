@@ -40,11 +40,21 @@ const BookLookup = (() => {
     if (signal) signal.addEventListener('abort', () => ctrl.abort(), { once: true });
     try {
       const res = await fetch(url, { signal: ctrl.signal });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
+      if (!res.ok) throw new Error('risposta HTTP ' + res.status);
       return await res.json();
+    } catch (err) {
+      if (signal && signal.aborted) throw err; // annullata perché hai continuato a scrivere
+      if (err.name === 'AbortError') throw new Error(`nessuna risposta entro ${timeoutMs / 1000} s`);
+      if (err.name === 'TypeError') throw new Error('connessione non riuscita (' + err.message + ')');
+      throw err;
     } finally {
       clearTimeout(t);
     }
+  }
+
+  // Spiega quale fonte ha fallito e perché, così il problema si vede sul telefono
+  function describeFailures(results, names) {
+    return names.map((n, i) => `${n}: ${results[i].reason ? results[i].reason.message : 'nessun risultato'}`).join(' · ');
   }
 
   async function fromGoogle(isbn) {
@@ -96,11 +106,11 @@ const BookLookup = (() => {
         }
         break;
       } catch (err) {
-        errors.push(err.message);
+        errors.push(`${source === fromGoogle ? 'Google Books' : 'Open Library'}: ${err.message}`);
       }
     }
     if (!result) {
-      throw new Error(errors.length === 2 ? 'Nessuna connessione o servizi non raggiungibili' : 'Nessun libro trovato per questo ISBN');
+      throw new Error(errors.length === 2 ? 'Ricerca online non riuscita. ' + errors.join(' · ') : 'Nessun libro trovato per questo ISBN');
     }
     return { isbn, ...result };
   }
@@ -167,7 +177,9 @@ const BookLookup = (() => {
     if (q.length < 3) return [];
     const settled = await Promise.allSettled([titleFromGoogle(q, signal), titleFromOpenLibrary(q, signal)]);
     if (signal && signal.aborted) return [];
-    if (settled.every(r => r.status === 'rejected')) throw new Error('Nessuna connessione o servizi non raggiungibili');
+    if (settled.every(r => r.status === 'rejected')) {
+      throw new Error('Ricerca online non riuscita. ' + describeFailures(settled, ['Google Books', 'Open Library']));
+    }
     const [google, openlib] = settled.map(r => (r.status === 'fulfilled' ? r.value : []));
     const merged = new Map();
     // alterna i risultati delle due fonti, così entrambe compaiono tra i primi
@@ -193,5 +205,31 @@ const BookLookup = (() => {
     return [...merged.values()].slice(0, limit);
   }
 
-  return { normalizeIsbn, isBookBarcode, byIsbn, searchByTitle };
+  // Verifica dal telefono che le banche dati rispondano (pagina Altro → Verifica ricerca online)
+  async function diagnose() {
+    const checks = [
+      ['Open Library (titolo)', 'https://openlibrary.org/search.json?q=nome%20della%20rosa&lang=it&limit=3&fields=title', d => (d.docs || []).length],
+      ['Open Library (ISBN)', 'https://openlibrary.org/api/books?bibkeys=ISBN:9788845278655&jscmd=data&format=json', d => Object.keys(d).length],
+      ['Google Books', 'https://www.googleapis.com/books/v1/volumes?q=intitle:nome%20della%20rosa&maxResults=3', d => (d.items || []).length],
+    ];
+    const out = [];
+    for (const [name, url, count] of checks) {
+      const t0 = performance.now();
+      try {
+        const data = await fetchJson(url, 15000);
+        out.push({ name, ok: true, ms: Math.round(performance.now() - t0), detail: `${count(data)} risultati` });
+      } catch (err) {
+        out.push({ name, ok: false, ms: Math.round(performance.now() - t0), detail: err.message });
+      }
+    }
+    try {
+      const r = await searchByTitle('nome della ro');
+      out.push({ name: 'Suggerimenti per "nome della ro"', ok: r.length > 0, ms: 0, detail: r.length ? r.slice(0, 3).map(x => x.title).join(' / ') : 'nessun risultato' });
+    } catch (err) {
+      out.push({ name: 'Suggerimenti per "nome della ro"', ok: false, ms: 0, detail: err.message });
+    }
+    return out;
+  }
+
+  return { normalizeIsbn, isBookBarcode, byIsbn, searchByTitle, diagnose };
 })();
