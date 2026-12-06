@@ -231,3 +231,6 @@ legend { font-size: 14px; color: var(--muted); margin-bottom: 6px; }
 .suggest-msg { padding: 12px; color: var(--muted); font-size: 14px; }
 .suggest-close { width: 100%; border: 0; background: none; color: var(--accent); padding: 10px; font: inherit; font-size: 14px; cursor: pointer; }
 .warn { color: var(--danger); font-size: 14px; margin: 0 0 8px !important; }
+.diag { list-style: none; padding: 0; margin: 10px 0 0; }
+.diag li { padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 14px; word-break: break-word; }
+.diag small { color: var(--muted); }
