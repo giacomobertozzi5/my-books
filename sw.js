@@ -1,5 +1,6 @@
-// Funziona offline: serve i file dalla cache e li aggiorna in background.
-const CACHE = 'libri-v3';
+// Funziona offline. Con la rete prende sempre la versione più recente dei file (così gli aggiornamenti
+// arrivano subito); senza rete usa la copia salvata.
+const CACHE = 'libri-v4';
 const FILES = ['./', 'index.html', 'manifest.webmanifest',
   'backend/storage.js', 'backend/isbn.js', 'backend/library.js',
   'frontend/app.js', 'frontend/scanner.js', 'frontend/styles.css', 'frontend/vendor/zxing.min.js',
@@ -18,11 +19,14 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(caches.open(CACHE).then(async cache => {
-    const cached = await cache.match(e.request, { ignoreSearch: true });
-    const network = fetch(e.request).then(res => {
+    try {
+      const res = await fetch(e.request, { cache: 'no-cache' });
       if (res.ok) cache.put(e.request, res.clone());
       return res;
-    }).catch(() => cached);
-    return cached || network;
+    } catch (err) {
+      const cached = await cache.match(e.request, { ignoreSearch: true });
+      if (cached) return cached;
+      throw err;
+    }
   }));
 });

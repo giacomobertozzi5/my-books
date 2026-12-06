@@ -385,11 +385,11 @@ function setupAutoFill(currentId) {
     if (ctrl) ctrl.abort();
     ctrl = new AbortController();
     const mine = ctrl;
-    showList('<div class="suggest-msg">Cerco…</div>');
+    showList('<div class="suggest-msg">Cerco online nelle banche dati dei libri…</div>');
     try {
       results = await BookLookup.searchByTitle(q, { signal: mine.signal });
       if (mine !== ctrl || titleInput.value.trim() !== q) return; // nel frattempo hai scritto altro
-      if (!results.length) { showList('<div class="suggest-msg">Nessun libro trovato: continua a scrivere o compila a mano.</div>'); return; }
+      if (!results.length) { showList('<div class="suggest-msg">Nessun libro trovato online: prova ad aggiungere l’autore (es. “barone rampante calvino”) o compila a mano.</div>'); return; }
       showList(results.map((r, i) => `
         <button type="button" class="suggest-item" role="option" data-i="${i}">
           ${r.cover ? `<img src="${esc(r.cover)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : '<span class="noimg">📕</span>'}
