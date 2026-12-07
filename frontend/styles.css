@@ -234,3 +234,16 @@ legend { font-size: 14px; color: var(--muted); margin-bottom: 6px; }
 .diag { list-style: none; padding: 0; margin: 10px 0 0; }
 .diag li { padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 14px; word-break: break-word; }
 .diag small { color: var(--muted); }
+
+/* Promemoria backup */
+.banner {
+  max-width: 720px; margin: 12px auto 0; padding: 10px 14px;
+  background: var(--accent-soft); border: 1px solid var(--line); border-radius: var(--radius);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 15px;
+}
+.banner[hidden] { display: none; }
+@media (max-width: 748px) { .banner { margin-left: 14px; margin-right: 14px; } }
+.banner-text { flex: 1 1 200px; }
+.banner-actions { display: flex; align-items: center; gap: 12px; }
+.banner-actions .btn { width: auto; margin: 0; padding: 8px 14px; }
+.banner-actions .link-btn { padding: 0; }

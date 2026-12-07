@@ -2,7 +2,7 @@
 // FRONT END · schermate e interazioni.
 // Qui c'è solo l'interfaccia: tutti i dati passano dalle funzioni di Library (backend/library.js).
 
-const APP_VERSION = '7';
+const APP_VERSION = '8';
 const L = Library;
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -33,6 +33,7 @@ function route() {
   const view = $('#view');
   window.scrollTo(0, 0);
   const [p0, p1] = parts;
+  updateBackupBanner(p0);
   if (!p0) return renderBooks(view, query);
   if (p0 === 'libro' && p1) return renderDetail(view, p1);
   if (p0 === 'nuovo') return renderForm(view, null, query);
@@ -505,9 +506,16 @@ function renderSettings(view) {
     <p class="hint small">Versione app ${APP_VERSION}</p>
 
     <section class="panel">
-      <h3>Backup</h3>
-      <p class="hint">I dati restano solo su questo iPhone. Fai ogni tanto un backup e salvalo su iCloud Drive (File).</p>
-      <button class="btn" id="exportJson">Esporta backup (.json)</button>
+      <h3>Backup su iCloud</h3>
+      <p class="hint">I dati restano solo su questo iPhone. Quando il backup è scaduto, all'apertura dell'app compare un promemoria: tocca <b>Salva backup</b>, poi <b>Salva in File</b> → <b>iCloud Drive</b>.</p>
+      <label>Ricordami il backup
+        <select id="backupEvery">
+          ${[['daily', 'Ogni giorno'], ['weekly', 'Ogni settimana'], ['monthly', 'Ogni mese'], ['off', 'Mai']]
+            .map(([v, l]) => `<option value="${v}" ${L.backupStatus().every === v ? 'selected' : ''}>${l}</option>`).join('')}
+        </select>
+      </label>
+      <p class="hint" id="backupInfo">${backupInfoText()}</p>
+      <button class="btn" id="exportJson">💾 Salva backup ora</button>
       <button class="btn secondary" id="exportCsv">Esporta tabella (.csv)</button>
       <label class="btn secondary file-btn">Ripristina da backup…<input type="file" id="importFile" accept=".json,application/json" hidden></label>
     </section>
@@ -548,8 +556,15 @@ function renderSettings(view) {
       <p class="hint small-left">Versione app: ${APP_VERSION}</p>`;
   });
 
-  $('#exportJson').addEventListener('click', () =>
-    shareOrDownload(new File([L.exportJSON()], `libri-backup-${L.today()}.json`, { type: 'application/json' })));
+  $('#exportJson').addEventListener('click', async () => {
+    await saveBackup();
+    $('#backupInfo').textContent = backupInfoText();
+  });
+  $('#backupEvery').addEventListener('change', e => {
+    L.setBackupFrequency(e.target.value);
+    $('#backupInfo').textContent = backupInfoText();
+    updateBackupBanner('impostazioni');
+  });
   $('#exportCsv').addEventListener('click', () =>
     shareOrDownload(new File([L.exportCSV()], `libri-${L.today()}.csv`, { type: 'text/csv' })));
   $('#importFile').addEventListener('change', async e => {
@@ -567,10 +582,11 @@ function renderSettings(view) {
   });
 }
 
+// Apre il menu Condividi di iOS (da lì: Salva in File → iCloud Drive). Restituisce false se annullato.
 async function shareOrDownload(file) {
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: file.name }); return; }
-    catch (err) { if (err.name === 'AbortError') return; }
+    try { await navigator.share({ files: [file], title: file.name }); return true; }
+    catch (err) { if (err.name === 'AbortError') return false; }
   }
   const url = URL.createObjectURL(file);
   const a = Object.assign(document.createElement('a'), { href: url, download: file.name });
@@ -578,7 +594,56 @@ async function shareOrDownload(file) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return true;
 }
+
+// ---------- Backup programmato ----------
+async function saveBackup() {
+  const ok = await shareOrDownload(new File([L.exportJSON()], L.backupFileName(), { type: 'application/json' }));
+  if (ok) {
+    L.markBackupDone();
+    toast('Backup salvato');
+  } else {
+    toast('Backup annullato');
+  }
+  updateBackupBanner(parseHash().parts[0]);
+  return ok;
+}
+
+function backupInfoText() {
+  const st = L.backupStatus();
+  const fmt = iso => new Date(iso).toLocaleDateString('it-IT', { day: 'numeric', month: 'long', year: 'numeric' });
+  const last = st.lastAt ? `Ultimo backup: ${fmt(st.lastAt)}.` : 'Nessun backup fatto finora.';
+  if (st.every === 'off') return last + ' Promemoria disattivato.';
+  if (!st.lastAt) return last;
+  if (st.due || new Date(st.nextAt) <= new Date()) return `${last} Il backup è scaduto.`;
+  return `${last} Prossimo promemoria: ${fmt(st.nextAt)}.`;
+}
+
+// Mostra il promemoria in cima alle pagine principali (non nei moduli) quando il backup è scaduto
+function updateBackupBanner(page) {
+  const el = $('#backupBanner');
+  const st = L.backupStatus();
+  const show = st.due && !['nuovo', 'modifica'].includes(page);
+  el.hidden = !show;
+  if (!show) { el.innerHTML = ''; return; }
+  const when = st.daysSince == null ? 'Non hai ancora fatto un backup dei tuoi libri.'
+    : st.daysSince === 0 ? 'È ora del backup dei tuoi libri.'
+    : `Ultimo backup ${st.daysSince === 1 ? 'ieri' : `${st.daysSince} giorni fa`}.`;
+  el.innerHTML = `
+    <span class="banner-text">💾 ${when}</span>
+    <span class="banner-actions">
+      <button class="btn" type="button" data-backup-now>Salva backup</button>
+      <button class="link-btn" type="button" data-backup-later>Domani</button>
+    </span>`;
+  el.querySelector('[data-backup-now]').onclick = () => saveBackup();
+  el.querySelector('[data-backup-later]').onclick = () => { L.snoozeBackup(); updateBackupBanner(page); };
+}
+
+// Quando riapri l'app dal multitasking, ricontrolla la scadenza
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') updateBackupBanner(parseHash().parts[0]);
+});
 
 // ---------- Varie ----------
 let toastTimer;
