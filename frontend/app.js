@@ -2,7 +2,7 @@
 // FRONT END · schermate e interazioni.
 // Qui c'è solo l'interfaccia: tutti i dati passano dalle funzioni di Library (backend/library.js).
 
-const APP_VERSION = '8';
+const APP_VERSION = '9';
 const L = Library;
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -395,7 +395,7 @@ function setupAutoFill(currentId) {
       showList(results.map((r, i) => `
         <button type="button" class="suggest-item" role="option" data-i="${i}">
           ${r.cover ? `<img src="${esc(r.cover)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : '<span class="noimg">📕</span>'}
-          <span><b>${esc(r.title)}</b><small>${esc([r.author, r.year].filter(Boolean).join(' · '))}</small></span>
+          <span><b>${esc(r.title)}</b><small>${esc([r.author, r.year && (r.publisher ? `${r.publisher} ${r.year}` : r.year), r.firstYear && r.firstYear !== r.year ? `prima ed. ${r.firstYear}` : ''].filter(Boolean).join(' · '))}</small></span>
         </button>`).join('') + '<button type="button" class="suggest-close" data-close>Chiudi suggerimenti</button>');
     } catch (err) {
       if (mine === ctrl && err.name !== 'AbortError') showList(`<div class="suggest-msg">${esc(err.message)}</div>`);
