@@ -33,6 +33,18 @@ const BookLookup = (() => {
 
   const https = url => (url || '').replace(/^http:/, 'https:');
   const yearOf = s => ((s || '').match(/\d{4}/) || [''])[0];
+  // Chiave per ordinare per data di pubblicazione: "2021-05-00"; date parziali completate con zeri, vuota se manca l'anno
+  const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
+    gen: 1, mag: 5, giu: 6, lug: 7, ago: 8, set: 9, ott: 10, dic: 12 };
+  const dateKey = s => {
+    s = String(s || '');
+    const y = yearOf(s);
+    if (!y) return '';
+    const iso = s.match(/(\d{4})-(\d{1,2})(?:-(\d{1,2}))?/);
+    if (iso) return `${y}-${iso[2].padStart(2, '0')}-${(iso[3] || '0').padStart(2, '0')}`;
+    const m = MONTHS[(s.toLowerCase().match(/[a-z]{3}/) || [''])[0]];
+    return `${y}-${String(m || 0).padStart(2, '0')}-00`;
+  };
 
   async function fetchJson(url, timeoutMs = 8000, signal) {
     const ctrl = new AbortController();
@@ -164,8 +176,10 @@ const BookLookup = (() => {
   // ---- ricerca per titolo (per i suggerimenti mentre si scrive) ----
   const key = r => (r.title + '|' + r.author).toLocaleLowerCase('it').replace(/[^\p{L}\p{N}|]+/gu, '');
 
+  // Google restituisce le singole edizioni: ne chiediamo di più per trovare anche le più recenti
+  // (orderBy=newest no: ordina tutto per data e fa salire libri poco pertinenti)
   async function titleFromGoogle(q, signal) {
-    const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent('intitle:' + q)}&maxResults=8&printType=books`;
+    const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent('intitle:' + q)}&maxResults=20&printType=books`;
     const data = await fetchJson(withKey(url), googleKey ? 8000 : 5000, signal); // senza chiave Google risponde spesso 429: in quel caso conta Open Library
     return (data.items || []).map(it => it.volumeInfo || {}).filter(v => v.title).map(v => {
       const ids = v.industryIdentifiers || [];
@@ -175,6 +189,7 @@ const BookLookup = (() => {
         title: [v.title, v.subtitle].filter(Boolean).join(': '),
         author: (v.authors || []).join(', '),
         year: yearOf(v.publishedDate),
+        date: dateKey(v.publishedDate),
         publisher: v.publisher || '',
         language: v.language || '',
         subjects: v.categories || [],
@@ -184,14 +199,20 @@ const BookLookup = (() => {
     });
   }
 
-  const OL_FIELDS = 'title,subtitle,author_name,first_publish_year,isbn,cover_i,subject,publisher';
+  // Per ogni opera Open Library allega un'edizione: con editions.sort=new è la più recente
+  const OL_FIELDS = 'title,subtitle,author_name,first_publish_year,isbn,cover_i,subject,publisher,' +
+    'editions,editions.publish_date,editions.isbn,editions.publisher,editions.cover_i';
   const fold = t => String(t || '').toLocaleLowerCase('it').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
   async function olSearch(q, signal) {
     // q= cerca in titolo e autore (anche "calvino barone"); lang=it privilegia le edizioni italiane senza escludere le altre
     const url = `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&lang=it&limit=10&fields=${OL_FIELDS}`;
-    const data = await fetchJson(url, 10000, signal);
-    return data.docs || [];
+    try {
+      return (await fetchJson(url + '&editions.sort=new', 10000, signal)).docs || [];
+    } catch (err) {
+      if (err.name === 'AbortError' || (signal && signal.aborted)) throw err;
+      return (await fetchJson(url, 10000, signal)).docs || []; // se l'ordinamento delle edizioni non è accettato
+    }
   }
 
   async function titleFromOpenLibrary(q, signal) {
@@ -204,20 +225,29 @@ const BookLookup = (() => {
       const rest = await olSearch(words.slice(0, -1).join(' '), signal);
       docs = rest.filter(d => fold(d.title).split(/[^\p{L}\p{N}]+/u).some(w => w.startsWith(partial)));
     }
-    return docs.filter(d => d.title).map(d => ({
-      isbn: normalizeIsbn((d.isbn || []).find(i => String(i).length === 13) || (d.isbn || [])[0]) || '',
-      title: [d.title, d.subtitle].filter(Boolean).join(': '),
-      author: (d.author_name || []).join(', '),
-      year: d.first_publish_year ? String(d.first_publish_year) : '', // anno della prima pubblicazione
-      publisher: (d.publisher || [])[0] || '',
-      language: '',
-      subjects: (d.subject || []).slice(0, 8),
-      cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg` : '',
-      source: 'Open Library',
-    }));
+    const pickIsbn = list => normalizeIsbn((list || []).find(i => String(i).length === 13) || (list || [])[0]) || '';
+    return docs.filter(d => d.title).map(d => {
+      const e = (d.editions && d.editions.docs && d.editions.docs[0]) || {}; // edizione più recente dell'opera
+      const cover = e.cover_i || d.cover_i;
+      const first = d.first_publish_year ? String(d.first_publish_year) : '';
+      return {
+        isbn: pickIsbn(e.isbn) || pickIsbn(d.isbn),
+        title: [d.title, d.subtitle].filter(Boolean).join(': '),
+        author: (d.author_name || []).join(', '),
+        year: yearOf(e.publish_date && e.publish_date[0]) || first,
+        date: dateKey(e.publish_date && e.publish_date[0]) || dateKey(first),
+        firstYear: first, // anno della prima pubblicazione dell'opera
+        publisher: (e.publisher || [])[0] || (d.publisher || [])[0] || '',
+        language: '',
+        subjects: (d.subject || []).slice(0, 8),
+        cover: cover ? `https://covers.openlibrary.org/b/id/${cover}-M.jpg` : '',
+        source: 'Open Library',
+      };
+    });
   }
 
-  // Interroga entrambe le fonti in parallelo, unisce i doppioni (stesso titolo e autore) e completa i campi mancanti
+  // Interroga entrambe le fonti in parallelo, unisce i doppioni (stesso titolo e autore) tenendo l'edizione più recente,
+  // completa i campi mancanti e mette per prima l'edizione pubblicata più di recente (senza data in fondo)
   async function searchByTitle(query, { signal, limit = 6 } = {}) {
     const q = String(query || '').trim();
     if (q.length < 3) return [];
@@ -238,17 +268,22 @@ const BookLookup = (() => {
       const k = key(r);
       if (!merged.has(k)) { merged.set(k, { ...r }); continue; }
       const m = merged.get(k);
+      // un'altra edizione dello stesso libro, più recente: i suoi dati di edizione prendono il posto di quelli vecchi
+      if (r.date > m.date) {
+        for (const f of ['isbn', 'year', 'date', 'publisher', 'language', 'cover']) if (r[f]) m[f] = r[f];
+      }
       for (const f of Object.keys(r)) {
         const empty = Array.isArray(m[f]) ? !m[f].length : !m[f];
         if (empty && f !== 'source') m[f] = r[f];
       }
-      // Open Library dà l'anno della prima edizione e temi più precisi: hanno la precedenza
-      if (r.source === 'Open Library') {
-        if (r.year) m.year = r.year;
-        m.subjects = [...new Set([...r.subjects, ...m.subjects])];
-      }
+      // Open Library ha temi più precisi: hanno la precedenza
+      if (r.source === 'Open Library') m.subjects = [...new Set([...r.subjects, ...m.subjects])];
     }
-    return [...merged.values()].slice(0, limit);
+    // la pertinenza sceglie quali libri mostrare, la data decide l'ordine (a parità resta l'ordine di pertinenza)
+    return [...merged.values()].slice(0, limit)
+      .map((r, i) => ({ r, i }))
+      .sort((a, b) => (b.r.date || '').localeCompare(a.r.date || '') || a.i - b.i)
+      .map(({ r }) => r);
   }
 
   // Verifica dal telefono che le banche dati rispondano (pagina Altro → Verifica ricerca online)
