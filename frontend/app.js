@@ -2,7 +2,7 @@
 // FRONT END · schermate e interazioni.
 // Qui c'è solo l'interfaccia: tutti i dati passano dalle funzioni di Library (backend/library.js).
 
-const APP_VERSION = '9';
+const APP_VERSION = '10';
 const L = Library;
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -254,8 +254,10 @@ function renderForm(view, id, query) {
         <label>Titolo *<input name="title" required value="${esc(b?.title)}" placeholder="Es. Il barone rampante" autocomplete="off" aria-autocomplete="list" aria-controls="titleSuggest"></label>
         <div class="suggest" id="titleSuggest" role="listbox" hidden></div>
       </div>
-      <label>Autore<input name="author" list="dl-author" value="${esc(b?.author)}" placeholder="Es. Italo Calvino"></label>
-      ${datalist('dl-author', 'author')}
+      <div class="title-field">
+        <label>Autore<input name="author" value="${esc(b?.author)}" placeholder="Es. Italo Calvino" autocomplete="off" aria-autocomplete="list" aria-controls="authorSuggest"></label>
+        <div class="suggest" id="authorSuggest" role="listbox" hidden></div>
+      </div>
       <div class="row">
         <label>Paese<input name="country" list="dl-country" value="${esc(b?.country)}" placeholder="Es. Italia"></label>
         <label class="narrow">Anno<input name="year" inputmode="numeric" value="${esc(b?.year)}" placeholder="1957"></label>
@@ -304,7 +306,7 @@ function renderForm(view, id, query) {
   });
 }
 
-// Compilazione automatica nel modulo: da ISBN (scansione o scritto) o scegliendo un suggerimento mentre si scrive il titolo.
+// Compilazione automatica nel modulo: da ISBN (scansione o scritto) o scegliendo un suggerimento mentre si scrive il titolo o l'autore.
 // Riempie i campi vuoti, o quelli già compilati da una ricerca precedente; non tocca quello che hai scritto tu.
 function setupAutoFill(currentId) {
   const form = $('#bookForm');
@@ -322,9 +324,9 @@ function setupAutoFill(currentId) {
   };
 
   // Applica i dati trovati al modulo e mostra il riquadro col libro
-  function applyInfo(info, { forceTitle = false } = {}) {
-    fill('title', info.title, forceTitle);
-    fill('author', info.author);
+  function applyInfo(info, { force = [] } = {}) {
+    fill('title', info.title, force.includes('title'));
+    fill('author', info.author, force.includes('author'));
     fill('year', info.year);
     fill('isbn', info.isbn);
     form.elements.publisher.value = info.publisher || form.elements.publisher.value;
@@ -373,55 +375,129 @@ function setupAutoFill(currentId) {
     if (isbn) lookup(isbn);
   });
 
-  // ---- suggerimenti mentre si scrive il titolo ----
-  const titleInput = form.elements.title;
-  const list = $('#titleSuggest');
+  // ---- suggerimenti mentre si scrive il titolo o l'autore ----
+  const choose = (r, force) => {
+    applyInfo(r, { force });
+    form.querySelector('.isbn-box').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  setupSuggest(form.elements.title, $('#titleSuggest'), {
+    by: 'title',
+    onType: () => autoFilled.delete('title'), // il titolo ora l'hai scritto tu
+    onChoose: r => choose(r, ['title']),
+    empty: 'Nessun libro trovato online: prova ad aggiungere l’autore (es. “barone rampante calvino”) o compila a mano.',
+  });
+  setupSuggest(form.elements.author, $('#authorSuggest'), {
+    by: 'author',
+    onType: () => autoFilled.delete('author'),
+    onChoose: r => choose(r, ['title', 'author']),
+    empty: 'Nessun titolo trovato online per questo autore: controlla il nome o compila a mano.',
+    known: q => L.distinct('author').map(a => a.label).filter(a => !same(a, q) && a.toLocaleLowerCase('it').includes(q.toLocaleLowerCase('it'))).slice(0, 4),
+  });
+}
+
+// Lista di libri trovati online sotto un campo: si scorre e, arrivati in fondo, carica gli altri risultati.
+// known(q): voci già in libreria da proporre in cima (toccandone una si completa il campo e si cerca quella).
+function setupSuggest(input, list, { by, onType, onChoose, empty, known = () => [] }) {
+  const field = input.closest('.title-field');
   let results = [];
+  let search = null;
+  let loading = false;
   let timer = null;
   let ctrl = null;
 
-  const hideList = () => { list.hidden = true; list.innerHTML = ''; };
-  const showList = html => { list.hidden = false; list.innerHTML = html; };
+  const hide = () => {
+    clearTimeout(timer);
+    if (ctrl) ctrl.abort();
+    ctrl = null;
+    list.hidden = true;
+    list.innerHTML = '';
+  };
 
-  async function search(q) {
+  // La lista occupa lo spazio libero sopra la tastiera; se è poco, porta il campo in alto
+  function fit() {
+    const vv = window.visualViewport;
+    const bottom = () => (vv ? vv.offsetTop + vv.height : innerHeight) - field.getBoundingClientRect().bottom - 12;
+    if (bottom() < 260) window.scrollBy(0, field.getBoundingClientRect().top - $('.topbar').offsetHeight - 8);
+    list.style.maxHeight = Math.max(200, bottom()) + 'px';
+  }
+
+  const itemHtml = (r, i) => `
+    <button type="button" class="suggest-item" role="option" data-i="${i}">
+      ${r.cover ? `<img src="${esc(r.cover)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : '<span class="noimg">📕</span>'}
+      <span><b>${esc(r.title)}</b><small>${esc([r.author, r.year && (r.publisher ? `${r.publisher} ${r.year}` : r.year), r.firstYear && r.firstYear !== r.year ? `prima ed. ${r.firstYear}` : ''].filter(Boolean).join(' · '))}</small></span>
+    </button>`;
+  const status = html => { list.querySelector('.suggest-status').innerHTML = html; };
+
+  function start(q) {
     if (ctrl) ctrl.abort();
     ctrl = new AbortController();
+    search = BookLookup.createSearch(q, { by, signal: ctrl.signal });
+    results = [];
+    loading = false;
+    const mine = known(q);
+    list.innerHTML = `
+      <div class="suggest-head"><span class="suggest-count"></span><button type="button" class="suggest-close" data-close>Chiudi</button></div>
+      ${mine.length ? `<div class="chips small suggest-known">${mine.map(a => `<button type="button" class="chip" data-known="${esc(a)}">${esc(a)}</button>`).join('')}</div>` : ''}
+      <div class="suggest-items"></div>
+      <div class="suggest-status"></div>`;
+    list.hidden = false;
+    list.scrollTop = 0;
+    fit();
+    loadMore();
+  }
+
+  async function loadMore() {
+    if (loading || !ctrl || search.done) return;
     const mine = ctrl;
-    showList('<div class="suggest-msg">Cerco online nelle banche dati dei libri…</div>');
+    loading = true;
+    status(`<div class="suggest-msg">${results.length ? 'Carico altri titoli…' : 'Cerco online nelle banche dati dei libri…'}</div>`);
     try {
-      results = await BookLookup.searchByTitle(q, { signal: mine.signal });
-      if (mine !== ctrl || titleInput.value.trim() !== q) return; // nel frattempo hai scritto altro
-      if (!results.length) { showList('<div class="suggest-msg">Nessun libro trovato online: prova ad aggiungere l’autore (es. “barone rampante calvino”) o compila a mano.</div>'); return; }
-      showList(results.map((r, i) => `
-        <button type="button" class="suggest-item" role="option" data-i="${i}">
-          ${r.cover ? `<img src="${esc(r.cover)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : '<span class="noimg">📕</span>'}
-          <span><b>${esc(r.title)}</b><small>${esc([r.author, r.year && (r.publisher ? `${r.publisher} ${r.year}` : r.year), r.firstYear && r.firstYear !== r.year ? `prima ed. ${r.firstYear}` : ''].filter(Boolean).join(' · '))}</small></span>
-        </button>`).join('') + '<button type="button" class="suggest-close" data-close>Chiudi suggerimenti</button>');
+      const fresh = await search.next();
+      if (mine !== ctrl) return; // nel frattempo hai scritto altro
+      list.querySelector('.suggest-items').insertAdjacentHTML('beforeend', fresh.map((r, i) => itemHtml(r, results.length + i)).join(''));
+      results = results.concat(fresh);
+      status(results.length ? '' : `<div class="suggest-msg">${esc(empty)}</div>`);
+      if (results.length) list.querySelector('.suggest-count').textContent = `${results.length}${search.done ? '' : '+'} ${results.length === 1 ? 'titolo' : 'titoli'}`;
+      loading = false;
+      onScroll(); // se la lista non riempie lo spazio, continua
     } catch (err) {
-      if (mine === ctrl && err.name !== 'AbortError') showList(`<div class="suggest-msg">${esc(err.message)}</div>`);
+      if (mine !== ctrl) return;
+      loading = false;
+      status(`<div class="suggest-msg">${esc(err.message)} <button type="button" class="suggest-close" data-retry>Riprova</button></div>`);
     }
   }
 
-  titleInput.addEventListener('input', () => {
+  function onScroll() {
+    if (list.querySelector('[data-retry]')) return; // dopo un errore si riprova solo toccando
+    if (list.scrollHeight - list.scrollTop - list.clientHeight < 300) loadMore();
+  }
+
+  input.addEventListener('input', () => {
+    onType();
     clearTimeout(timer);
-    autoFilled.delete('title'); // il titolo ora l'hai scritto tu
-    const q = titleInput.value.trim();
-    if (q.length < 3) { if (ctrl) ctrl.abort(); hideList(); return; }
-    timer = setTimeout(() => search(q), 450);
+    const q = input.value.trim();
+    if (q.length < 3) { hide(); return; }
+    timer = setTimeout(() => start(q), 450);
   });
-  titleInput.addEventListener('keydown', e => { if (e.key === 'Escape') hideList(); });
-  // mousedown/touch sulla lista non deve far perdere il focus prima del tocco
+  input.addEventListener('keydown', e => { if (e.key === 'Escape') hide(); });
+  list.addEventListener('scroll', onScroll, { passive: true });
+  // il tocco sulla lista non deve far perdere il focus al campo
   list.addEventListener('pointerdown', e => e.preventDefault());
   list.addEventListener('click', e => {
-    if (e.target.closest('[data-close]')) { hideList(); return; }
+    if (e.target.closest('[data-close]')) { hide(); return; }
+    if (e.target.closest('[data-retry]')) { loadMore(); return; }
+    const chip = e.target.closest('[data-known]');
+    if (chip) { input.value = chip.dataset.known; start(input.value); return; }
     const item = e.target.closest('[data-i]');
     if (!item) return;
     const r = results[+item.dataset.i];
-    hideList();
-    applyInfo(r, { forceTitle: true });
-    form.querySelector('.isbn-box').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    hide();
+    onChoose(r);
   });
-  titleInput.addEventListener('blur', () => setTimeout(hideList, 150));
+  // Si chiude toccando altrove o passando a un altro campo, non quando si abbassa la tastiera per scorrere meglio
+  const outside = e => { if (!field.contains(e.target)) hide(); };
+  input.form.addEventListener('pointerdown', outside);
+  input.form.addEventListener('focusin', outside);
 }
 
 function addThemeFromChip(e) {
