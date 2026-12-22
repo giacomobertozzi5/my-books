@@ -211,12 +211,13 @@ legend { font-size: 14px; color: var(--muted); margin-bottom: 6px; }
 .scanner-actions .btn { margin: 0; }
 .chips.small .chip.on { color: var(--bg); }
 
-/* Suggerimenti mentre si scrive il titolo */
+/* Suggerimenti mentre si scrive il titolo o l'autore */
 .title-field { position: relative; }
 .suggest {
   position: absolute; left: 0; right: 0; top: 100%; z-index: 30; margin-top: 4px;
   background: var(--card); border: 1px solid var(--line); border-radius: 12px;
   box-shadow: 0 10px 30px rgba(0,0,0,.18); max-height: 55vh; overflow-y: auto;
+  overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
 }
 .suggest-item {
   display: flex; gap: 10px; align-items: center; width: 100%; text-align: left;
@@ -229,7 +230,12 @@ legend { font-size: 14px; color: var(--muted); margin-bottom: 6px; }
 .suggest-item b { display: block; font-size: 15px; }
 .suggest-item small { color: var(--muted); font-size: 13px; }
 .suggest-msg { padding: 12px; color: var(--muted); font-size: 14px; }
-.suggest-close { width: 100%; border: 0; background: none; color: var(--accent); padding: 10px; font: inherit; font-size: 14px; cursor: pointer; }
+.suggest-close { border: 0; background: none; color: var(--accent); padding: 10px 12px; font: inherit; font-size: 14px; cursor: pointer; }
+.suggest-head {
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between;
+  padding-left: 12px; background: var(--card); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 13px;
+}
+.suggest .suggest-known { padding: 8px 12px; margin: 0; border-bottom: 1px solid var(--line); }
 .warn { color: var(--danger); font-size: 14px; margin: 0 0 8px !important; }
 .diag { list-style: none; padding: 0; margin: 10px 0 0; }
 .diag li { padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 14px; word-break: break-word; }
