@@ -68,6 +68,7 @@ main { padding: 12px 14px; max-width: 720px; margin: 0 auto; }
 
 input, select, textarea {
   font: inherit; color: var(--text); background: var(--card);
+  font-size: 16px; /* sotto i 16px l'iPhone ingrandisce la pagina quando tocchi il campo */
   border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; width: 100%;
 }
 input[type="search"] { border-radius: 12px; }

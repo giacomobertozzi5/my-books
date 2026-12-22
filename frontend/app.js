@@ -2,7 +2,7 @@
 // FRONT END · schermate e interazioni.
 // Qui c'è solo l'interfaccia: tutti i dati passano dalle funzioni di Library (backend/library.js).
 
-const APP_VERSION = '10';
+const APP_VERSION = '11';
 const L = Library;
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -750,6 +750,28 @@ window.addEventListener('hashchange', route);
   }
   route();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    setupAutoUpdate();
   }
 })();
+
+// L'iPhone tiene l'app in memoria anche per giorni: senza questo controllo resterebbe alla versione vecchia
+// finché non la chiudi del tutto. Cerca aggiornamenti quando torni nell'app e ricarica la pagina,
+// ma mai mentre c'è un modulo o un testo aperto, per non perdere quello che stai scrivendo.
+function setupAutoUpdate() {
+  const sw = navigator.serviceWorker;
+  let updating = !!sw.controller; // alla prima installazione non c'è nulla da ricaricare
+  let ready = false;
+  const reloadIfSafe = () => {
+    if (ready && !document.querySelector('#view form, #view textarea')) { ready = false; location.reload(); }
+  };
+  sw.addEventListener('controllerchange', () => {
+    if (updating) { ready = true; reloadIfSafe(); }
+    updating = true;
+  });
+  window.addEventListener('hashchange', reloadIfSafe);
+  sw.register('sw.js').then(reg => {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') reg.update().catch(() => {});
+    });
+  }).catch(() => {});
+}
