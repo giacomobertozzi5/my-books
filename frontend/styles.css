@@ -236,6 +236,7 @@ legend { font-size: 14px; color: var(--muted); margin-bottom: 6px; }
   position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between;
   padding-left: 12px; background: var(--card); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 13px;
 }
+.suggest-group { padding: 8px 12px 6px; background: var(--bg); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 13px; font-weight: 600; }
 .suggest .suggest-known { padding: 8px 12px; margin: 0; border-bottom: 1px solid var(--line); }
 .warn { color: var(--danger); font-size: 14px; margin: 0 0 8px !important; }
 .diag { list-style: none; padding: 0; margin: 10px 0 0; }

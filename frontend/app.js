@@ -2,7 +2,7 @@
 // FRONT END · schermate e interazioni.
 // Qui c'è solo l'interfaccia: tutti i dati passano dalle funzioni di Library (backend/library.js).
 
-const APP_VERSION = '11';
+const APP_VERSION = '12';
 const L = Library;
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -389,7 +389,8 @@ function setupAutoFill(currentId) {
   setupSuggest(form.elements.author, $('#authorSuggest'), {
     by: 'author',
     onType: () => autoFilled.delete('author'),
-    onChoose: r => choose(r, ['title', 'author']),
+    // un nome in un altro alfabeto (Достоевский) non sostituisce quello che hai scritto
+    onChoose: r => choose(r, /\p{Script=Latin}/u.test(r.author) ? ['title', 'author'] : ['title']),
     empty: 'Nessun titolo trovato online per questo autore: controlla il nome o compila a mano.',
     known: q => L.distinct('author').map(a => a.label).filter(a => !same(a, q) && a.toLocaleLowerCase('it').includes(q.toLocaleLowerCase('it'))).slice(0, 4),
   });
@@ -426,6 +427,11 @@ function setupSuggest(input, list, { by, onType, onChoose, empty, known = () => 
       ${r.cover ? `<img src="${esc(r.cover)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : '<span class="noimg">📕</span>'}
       <span><b>${esc(r.title)}</b><small>${esc([r.author, r.year && (r.publisher ? `${r.publisher} ${r.year}` : r.year), r.firstYear && r.firstYear !== r.year ? `prima ed. ${r.firstYear}` : ''].filter(Boolean).join(' · '))}</small></span>
     </button>`;
+  // Per autore: intestazione dove iniziano i libri in italiano e dove iniziano gli altri
+  const groupHtml = (r, prev) => {
+    if (by !== 'author' || (prev ? prev.italian === r.italian : !r.italian)) return '';
+    return `<div class="suggest-group">${r.italian ? 'In italiano' : 'Altre edizioni'}</div>`;
+  };
   const status = html => { list.querySelector('.suggest-status').innerHTML = html; };
 
   function start(q) {
@@ -454,7 +460,7 @@ function setupSuggest(input, list, { by, onType, onChoose, empty, known = () => 
     try {
       const fresh = await search.next();
       if (mine !== ctrl) return; // nel frattempo hai scritto altro
-      list.querySelector('.suggest-items').insertAdjacentHTML('beforeend', fresh.map((r, i) => itemHtml(r, results.length + i)).join(''));
+      list.querySelector('.suggest-items').insertAdjacentHTML('beforeend', fresh.map((r, i) => groupHtml(r, i ? fresh[i - 1] : results[results.length - 1]) + itemHtml(r, results.length + i)).join(''));
       results = results.concat(fresh);
       status(results.length ? '' : `<div class="suggest-msg">${esc(empty)}</div>`);
       if (results.length) list.querySelector('.suggest-count').textContent = `${results.length}${search.done ? '' : '+'} ${results.length === 1 ? 'titolo' : 'titoli'}`;
