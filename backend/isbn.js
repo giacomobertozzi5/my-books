@@ -181,9 +181,9 @@ const BookLookup = (() => {
   const OL_PAGE = 50;
 
   // Google restituisce le singole edizioni (orderBy=newest no: ordina tutto per data e fa salire libri poco pertinenti)
-  async function googlePage(q, by, page, signal) {
+  async function googlePage(q, by, page, signal, italian = false) {
     const query = by === 'author' ? `inauthor:"${q.replace(/"/g, '')}"` : 'intitle:' + q;
-    const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(query)}&maxResults=${GOOGLE_PAGE}&startIndex=${page * GOOGLE_PAGE}&printType=books`;
+    const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(query)}&maxResults=${GOOGLE_PAGE}&startIndex=${page * GOOGLE_PAGE}&printType=books${italian ? '&langRestrict=it' : ''}`;
     const data = await fetchJson(withKey(url), googleKey ? 8000 : 5000, signal); // senza chiave Google risponde spesso 429: in quel caso conta Open Library
     const items = data.items || [];
     const results = items.map(it => it.volumeInfo || {}).filter(v => v.title).map(v => {
@@ -206,8 +206,8 @@ const BookLookup = (() => {
   }
 
   // Per ogni opera Open Library allega un'edizione: con editions.sort=new è la più recente
-  const OL_FIELDS = 'title,subtitle,author_name,first_publish_year,isbn,cover_i,subject,publisher,' +
-    'editions,editions.publish_date,editions.isbn,editions.publisher,editions.cover_i';
+  const OL_FIELDS = 'key,title,subtitle,author_name,first_publish_year,isbn,cover_i,subject,publisher,' +
+    'editions,editions.title,editions.subtitle,editions.language,editions.publish_date,editions.isbn,editions.publisher,editions.cover_i';
   const fold = t => String(t || '').toLocaleLowerCase('it').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
   async function olSearch(params, page, signal) {
@@ -223,41 +223,80 @@ const BookLookup = (() => {
 
   // Open Library cerca parole intere, ma mentre scrivi l'ultima è spesso incompleta ("nome della ro", "italo calv"):
   // se la ricerca esatta non trova nulla si passa a quella con l'ultima parola parziale, anche per le pagine successive.
-  function olSource(q, by) {
+  const wordsOf = t => fold(t).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+  function olByTitle(q) {
     const words = q.split(/\s+/);
     const partial = fold(words[words.length - 1]);
-    // q= cerca in titolo e autore (anche "calvino barone"); author= anche nelle varianti del nome (Dostoevskij, Dostoevsky…)
-    const exact = (by === 'author' ? 'author=' : 'q=') + encodeURIComponent(q);
-    let fallback = null;
-    if (by === 'author') {
-      const clean = fold(q).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-      if (clean.length) fallback = { params: 'q=' + encodeURIComponent(`author_name:(${clean.join(' AND ')}*)`), keep: () => true };
-    } else if (words.length > 1) {
-      fallback = {
-        params: 'q=' + encodeURIComponent(words.slice(0, -1).join(' ')),
-        keep: d => fold(d.title).split(/[^\p{L}\p{N}]+/u).some(w => w.startsWith(partial)),
-      };
-    }
-    let mode = { params: exact, keep: () => true };
+    // q= cerca in titolo e autore (anche "calvino barone")
+    let mode = { params: 'q=' + encodeURIComponent(q), keep: () => true };
     return async (page, signal) => {
       let docs = await olSearch(mode.params, page, signal);
-      if (!docs.length && page === 0 && fallback) {
-        mode = fallback;
+      if (!docs.length && page === 0 && words.length > 1) {
+        mode = {
+          params: 'q=' + encodeURIComponent(words.slice(0, -1).join(' ')),
+          keep: d => wordsOf(d.title).some(w => w.startsWith(partial)),
+        };
         docs = await olSearch(mode.params, page, signal);
       }
       return { results: fromOlDocs(docs.filter(mode.keep)), more: docs.length === OL_PAGE };
     };
   }
 
-  function fromOlDocs(docs) {
+  // Due ricerche per lo stesso autore: "italian" solo le opere con un'edizione italiana (e quella edizione, col titolo
+  // italiano), "all" tutte. A molte edizioni italiane manca la lingua: si cercano anche per editore, poi fromOlDocs
+  // tiene solo quelle in italiano o con ISBN italiano. (Cercare per prefisso ISBN farebbe attendere più di 10 secondi.)
+  const ITALIAN = '(language:ita OR publisher:((mondadori NOT random NOT grijalbo NOT sudamericana NOT plaza) OR ' + ['einaudi', 'feltrinelli',
+    'adelphi', 'bompiani', 'garzanti', 'rizzoli', 'bur', 'longanesi', 'sellerio', 'laterza', '"il mulino"', 'guanda', 'salani', 'giunti',
+    'piemme', '"newton compton"', '"sperling & kupfer"', '"edizioni e/o"', '"edizione e/o"', '"minimum fax"', 'iperborea', 'marsilio',
+    '"neri pozza"', '"il saggiatore"', 'utet', '"editrice nord"', '"casa editrice nord"', '"ponte alle grazie"', 'mimesis', 'leggereditore',
+    'corbaccio', 'chiarelettere', 'mursia', '"bollati boringhieri"', 'fazi', '"baldini castoldi"', 'fandango', 'voland'].join(' OR ') + '))';
+  function olByAuthor(q) {
+    // l'apostrofo fa parte del cognome: Open Library trova "d'avenia", non "d" e "avenia"
+    const words = fold(q).replace(/[’‘`]/g, "'").split(/[^\p{L}\p{N}']+/u).map(w => w.replace(/^'+|'+$/g, '')).filter(Boolean);
+    // anche nelle varianti del nome (Dostoevskij, Dostoevsky…)
+    const author = end => `(author_name:(${words.join(' AND ')}${end}) OR author_alternative_name:(${words.join(' AND ')}${end}))`;
+    let end = ''; // '*' = ultima parola parziale
+    let firstPage = null; // prima pagina di "all", se già scaricata per capire se il nome è completo
+    const search = (filter, page, signal) => olSearch('q=' + encodeURIComponent(author(end) + filter), page, signal);
+    const page0 = async signal => {
+      if (firstPage) return firstPage;
+      let docs = await search('', 0, signal);
+      if (!docs.length && !end) { end = '*'; docs = await search('', 0, signal); }
+      return (firstPage = docs);
+    };
+    const out = (docs, italian) => ({ results: fromOlDocs(docs, italian).filter(b => !italian || b.italian), more: docs.length === OL_PAGE });
+    return {
+      async italian(page, signal) {
+        if (!words.length) return out([]);
+        let docs = await search(' AND ' + ITALIAN, page, signal);
+        // nessuna edizione italiana: o l'autore non ne ha, o il nome è ancora incompleto
+        if (!docs.length && page === 0) {
+          await page0(signal);
+          if (end) docs = await search(' AND ' + ITALIAN, page, signal);
+        }
+        return out(docs, true);
+      },
+      async all(page, signal) {
+        if (!words.length) return out([]);
+        return out(page === 0 ? await page0(signal) : await search('', page, signal));
+      },
+    };
+  }
+
+  function fromOlDocs(docs, italian = false) {
     const pickIsbn = list => normalizeIsbn((list || []).find(i => String(i).length === 13) || (list || [])[0]) || '';
     return docs.filter(d => d.title).map(d => {
       const e = (d.editions && d.editions.docs && d.editions.docs[0]) || {}; // edizione più recente dell'opera
+      const isItalian = italian && ((e.language || []).includes('ita') || (e.isbn || []).some(i => /^(97888|97912)/.test(String(i).replace(/\D/g, ''))));
+      const named = isItalian && e.title ? e : d; // "Delitto e castigo" invece del titolo originale
       const cover = e.cover_i || d.cover_i;
       const first = d.first_publish_year ? String(d.first_publish_year) : '';
       return {
         isbn: pickIsbn(e.isbn) || pickIsbn(d.isbn),
-        title: [d.title, d.subtitle].filter(Boolean).join(': '),
+        work: d.key || '',
+        italian: !!isItalian,
+        title: [named.title, named.subtitle].filter(Boolean).join(': '),
         author: (d.author_name || []).join(', '),
         year: yearOf(e.publish_date && e.publish_date[0]) || first,
         date: dateKey(e.publish_date && e.publish_date[0]) || dateKey(first),
@@ -305,20 +344,30 @@ const BookLookup = (() => {
 
   // Ricerca a pagine, per titolo (by: 'title', trova anche gli autori) o per autore (by: 'author').
   // next() restituisce i libri nuovi rispetto alle pagine precedenti; done diventa true quando non ce ne sono altri.
+  // Per autore ci sono due fasi: prima tutti i libri in italiano (italian: true), poi gli altri.
   const TOP = 6; // per titolo: i più pertinenti restano in cima anche se la lista è lunga
   function createSearch(query, { by = 'title', signal } = {}) {
     const q = String(query || '').trim();
-    const sources = [
-      { name: 'Google Books', load: (page, sig) => googlePage(q, by, page, sig), page: 0, done: false },
-      { name: 'Open Library', load: olSource(q, by), page: 0, done: false },
-    ];
-    const seen = new Set();
+    const source = (name, load) => ({ name, load, page: 0, done: false });
+    const google = italian => source('Google Books', (page, sig) => googlePage(q, by, page, sig, italian));
+    let stages;
+    if (q.length < 3) stages = [];
+    else if (by === 'author') {
+      const ol = olByAuthor(q);
+      stages = [
+        { italian: true, sources: [google(true), source('Open Library', ol.italian)] },
+        { italian: false, sources: [google(false), source('Open Library', ol.all)] },
+      ];
+    } else stages = [{ italian: false, sources: [google(false), source('Open Library', olByTitle(q))] }];
+    const seen = new Set(); // titolo e autore
+    const seenWorks = new Set(); // opere di Open Library: la stessa può tornare con il titolo in un'altra lingua
     let first = true;
 
     async function next() {
-      if (q.length < 3) { sources.forEach(s => { s.done = true; }); return []; }
-      while (sources.some(s => !s.done)) {
+      while (stages.length) {
+        const { italian, sources } = stages[0];
         const active = sources.filter(s => !s.done);
+        if (!active.length) { stages.shift(); continue; }
         const settled = await Promise.allSettled(active.map(s => s.load(s.page, signal)));
         if (signal && signal.aborted) return [];
         if (settled.every(r => r.status === 'rejected')) { // le fonti restano attive: si può riprovare
@@ -328,15 +377,17 @@ const BookLookup = (() => {
         settled.forEach((r, i) => {
           const s = active[i];
           if (r.status === 'fulfilled') {
-            pages[s.name] = r.value.results;
+            pages[s.name] = r.value.results.filter(b => !b.work || !seenWorks.has(b.work));
+            pages[s.name].forEach(b => b.work && seenWorks.add(b.work));
             s.page++;
             s.done = !r.value.more;
           } else if (s.name === 'Google Books') {
             s.done = true; // senza chiave rifiuta quasi sempre: inutile insistere a ogni pagina
           }
         });
+        if (sources.every(s => s.done)) stages.shift();
         const fresh = mergeEditions(pages['Google Books'], pages['Open Library']).filter(r => !seen.has(key(r)));
-        fresh.forEach(r => seen.add(key(r)));
+        fresh.forEach(r => { seen.add(key(r)); r.italian = italian; });
         if (!fresh.length) continue;
         const top = first && by === 'title' ? TOP : 0;
         first = false;
@@ -345,7 +396,7 @@ const BookLookup = (() => {
       return [];
     }
 
-    return { next, get done() { return sources.every(s => s.done); } };
+    return { next, get done() { return !stages.length; } };
   }
 
   // Verifica dal telefono che le banche dati rispondano (pagina Altro → Verifica ricerca online)
