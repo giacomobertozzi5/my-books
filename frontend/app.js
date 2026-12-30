@@ -2,7 +2,7 @@
 // FRONT END · schermate e interazioni.
 // Qui c'è solo l'interfaccia: tutti i dati passano dalle funzioni di Library (backend/library.js).
 
-const APP_VERSION = '12';
+const APP_VERSION = '13';
 const L = Library;
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -41,6 +41,7 @@ function route() {
   if (p0 === 'liste') return renderLists(view);
   if (p0 === 'esplora') return renderBrowse(view, query);
   if (p0 === 'impostazioni') return renderSettings(view);
+  if (p0 === 'esporta') return renderExport(view);
   location.hash = '#/';
 }
 
@@ -599,6 +600,7 @@ function renderSettings(view) {
       <p class="hint" id="backupInfo">${backupInfoText()}</p>
       <button class="btn" id="exportJson">💾 Salva backup ora</button>
       <button class="btn secondary" id="exportCsv">Esporta tabella (.csv)</button>
+      <a class="btn secondary" href="#/esporta">Esporta elenco per tag (.txt)</a>
       <label class="btn secondary file-btn">Ripristina da backup…<input type="file" id="importFile" accept=".json,application/json" hidden></label>
     </section>
 
@@ -662,6 +664,71 @@ function renderSettings(view) {
       toast('Impossibile leggere il backup: ' + err.message);
     }
   });
+}
+
+// ---------- Vista: esporta elenco .txt scegliendo i tag ----------
+function renderExport(view) {
+  setHeader('Esporta elenco', { back: true, tab: 'settings' });
+  const tags = L.tags();
+  const choice = new Map(); // chiave del tag → 'includi' | 'escludi'
+  const section = (kind, title) => {
+    const items = tags.filter(t => t.kind === kind);
+    return items.length ? `
+      <h2 class="group">${title}</h2>
+      <div class="menu">
+        ${items.map(t => `
+          <div class="menu-item tag-row" role="group" aria-label="${esc(t.label)}" data-tag="${esc(t.key)}">
+            <span class="tag-name">${esc(t.label)} <small>${t.count}</small></span>
+            <button type="button" class="chip" data-mode="includi" aria-pressed="false">Includi</button>
+            <button type="button" class="chip" data-mode="escludi" aria-pressed="false">Escludi</button>
+          </div>`).join('')}
+      </div>` : '';
+  };
+
+  view.innerHTML = `
+    <form id="exportForm">
+      <p class="hint">Entrano i libri con <b>almeno uno</b> dei tag inclusi, tranne quelli che hanno un tag escluso. Se non includi nessun tag, si parte da tutti i libri.</p>
+      ${section('lista', 'Liste')}
+      ${section('tema', 'Temi')}
+      <section class="panel">
+        <h3 id="exportCount" aria-live="polite"></h3>
+        <pre class="txt-preview" id="exportPreview"></pre>
+        <button class="btn" type="submit" id="exportTxt">Esporta .txt</button>
+      </section>
+    </form>`;
+
+  const text = () => {
+    const keys = mode => [...choice].filter(([, m]) => m === mode).map(([k]) => k);
+    return L.exportTXT({ includi: keys('includi'), escludi: keys('escludi') });
+  };
+  const update = () => {
+    view.querySelectorAll('[data-tag]').forEach(row => row.querySelectorAll('[data-mode]').forEach(btn => {
+      const on = choice.get(row.dataset.tag) === btn.dataset.mode;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', on);
+    }));
+    const txt = text();
+    const n = txt ? txt.split('\n').length : 0;
+    $('#exportCount').textContent = n ? `${n} ${n === 1 ? 'libro' : 'libri'} nel file` : 'Nessun libro con questa scelta';
+    $('#exportPreview').textContent = txt;
+    $('#exportPreview').hidden = !n;
+    $('#exportTxt').disabled = !n;
+  };
+
+  $('#exportForm').addEventListener('click', e => {
+    const btn = e.target.closest('[data-mode]');
+    if (!btn) return;
+    const { tag } = btn.closest('[data-tag]').dataset;
+    if (choice.get(tag) === btn.dataset.mode) choice.delete(tag); // ri-toccare toglie la scelta
+    else choice.set(tag, btn.dataset.mode);
+    update();
+  });
+  $('#exportForm').addEventListener('submit', e => {
+    e.preventDefault();
+    // \uFEFF in testa: senza, l'anteprima di iOS può sbagliare le lettere accentate
+    shareOrDownload(new File(['\uFEFF' + text()], `elenco-libri-${L.today()}.txt`, { type: 'text/plain' }));
+  });
+  update();
 }
 
 // Apre il menu Condividi di iOS (da lì: Salva in File → iCloud Drive). Restituisce false se annullato.

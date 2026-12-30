@@ -153,11 +153,28 @@ const Library = (() => {
     return b;
   }
 
+  // ---- tag: liste e temi insieme ----
+  // Ogni tag ha una chiave ("lista:letti", "tema:giallo"), così una lista e un tema con lo stesso nome restano distinti
+  function tags() {
+    return [
+      ...state.lists.map(l => ({ key: `lista:${l.id}`, kind: 'lista', label: `${l.emoji} ${l.name}`, count: countInList(l.id) })),
+      ...distinct('theme').map(t => ({ key: `tema:${norm(t.label)}`, kind: 'tema', label: t.label, count: t.count })),
+    ];
+  }
+
+  function hasTag(b, key) {
+    return key.startsWith('lista:') ? b.lists.includes(key.slice(6)) : b.themes.some(t => `tema:${norm(t)}` === key);
+  }
+
   // ---- ricerca, filtri, ordinamento, raggruppamento ----
-  // criteria: { q, lista, autore, paese, tema, ordina, raggruppa }
+  // criteria: { q, lista, autore, paese, tema, ordina, raggruppa, includi, escludi }
+  // includi / escludi: chiavi di tags(). Passa chi ha almeno un tag incluso (o tutti, se non ce ne sono) e nessun tag escluso.
   function query(criteria = {}) {
     const q = norm(criteria.q);
+    const { includi = [], escludi = [] } = criteria;
     const books = state.books.filter(b => {
+      if (includi.length && !includi.some(k => hasTag(b, k))) return false;
+      if (escludi.some(k => hasTag(b, k))) return false;
       if (criteria.lista && !b.lists.includes(criteria.lista)) return false;
       if (criteria.autore && norm(b.author) !== norm(criteria.autore)) return false;
       if (criteria.paese && norm(b.country) !== norm(criteria.paese)) return false;
@@ -249,6 +266,13 @@ const Library = (() => {
     return '﻿' + [cols.map(q).join(';'), ...rows].join('\n');
   }
 
+  // Una riga per libro, "titolo - autore" (solo il titolo se manca l'autore), in ordine di titolo
+  function exportTXT({ includi, escludi } = {}) {
+    const line = s => (s || '').replace(/\s+/g, ' ').trim();
+    return query({ includi, escludi, ordina: 'titolo' })
+      .map(b => [line(b.title), line(b.author)].filter(Boolean).join(' - ')).join('\n');
+  }
+
   function parseBackup(text) {
     const data = JSON.parse(text);
     if (!Array.isArray(data.books) || !Array.isArray(data.lists)) throw new Error('file non valido');
@@ -329,9 +353,9 @@ const Library = (() => {
   return {
     READ_LIST, init, today,
     getBook, findByIsbn, addBook, updateBook, deleteBook, toggleBookList, saveReview,
-    query, group, distinct,
+    query, group, distinct, tags,
     getList, allLists, countInList, addList, renameList, deleteList,
-    stats, exportJSON, exportCSV, parseBackup, replaceAll, getSetting, setSetting,
+    stats, exportJSON, exportCSV, exportTXT, parseBackup, replaceAll, getSetting, setSetting,
     backupStatus, setBackupFrequency, markBackupDone, snoozeBackup, backupFileName,
   };
 })();
