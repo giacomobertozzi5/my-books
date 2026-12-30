@@ -12,6 +12,7 @@ Web app personale (PWA) per tenere il database dei libri da leggere, da installa
 - **Esplora** gli autori, i paesi e i temi con il numero di libri per ciascuno.
 - **Recensioni**: voto da 1 a 5 stelle, data di lettura e testo. Quando un libro entra in “Già letti” esce da “Da leggere” e “In lettura”.
 - **Backup programmato**: scegli la frequenza (giorno, settimana, mese); quando è scaduto l'app te lo ricorda all'apertura e con un tocco lo salvi su iCloud Drive (Salva in File). Anche CSV per Numbers/Excel.
+- **Elenco .txt per tag** (da *Altro*): una riga per libro, “titolo - autore”. Per ogni lista o tema scegli se includerlo o escluderlo: entrano i libri con almeno un tag incluso e nessun tag escluso.
 - Funziona **offline**.
 
 ## Dove stanno i dati

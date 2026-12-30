@@ -255,3 +255,11 @@ legend { font-size: 14px; color: var(--muted); margin-bottom: 6px; }
 .banner-actions { display: flex; align-items: center; gap: 12px; }
 .banner-actions .btn { width: auto; margin: 0; padding: 8px 14px; }
 .banner-actions .link-btn { padding: 0; }
+
+/* Esporta elenco per tag */
+.tag-row { gap: 6px; padding: 8px 10px 8px 14px; }
+.tag-row .tag-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.tag-row small { color: var(--muted); }
+.tag-row .chip[data-mode="escludi"].on { background: var(--danger); border-color: var(--danger); }
+.txt-preview { margin: 0; max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 14px; }
+.btn:disabled { opacity: .5; cursor: default; }
